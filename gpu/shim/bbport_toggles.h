@@ -83,6 +83,7 @@ enum : std::uint64_t {
     OneFrameStart = 1ull << 59,
     InterleavedWriteRanges = 1ull << 60, ///< written interleaved views: tracked up to the records' end
     TrackerCap = 1ull << 61, ///< dispatches flush barriers once the tracker holds many ranges
+    SleepingWaits = 1ull << 62, ///< waits on atomics sleep (WaitOnAddress, bbport_wait.h)
     /// TextureCache::GetSampler answers repeated samplers from a per-thread table within a GC
     /// tick (no hash, no lock): ~5% of the draw recording thread in U1 chapter 2.
     SamplerMemo = 1ull << 63,
