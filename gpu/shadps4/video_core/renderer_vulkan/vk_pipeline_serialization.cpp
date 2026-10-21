@@ -26,7 +26,13 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 12u; // bbport: motion shaders hold address stand-ins (10); scalar instructions split EXEC scopes (11); WorkgroupSplit (12)
+// bbport: motion shaders hold address stand-ins (10); scalar instructions split EXEC scopes (11);
+// WorkgroupSplit (12); 14 = ReadConst windows of ReadConstWindowDwords() (its value is part of
+// the version, so a different BB_READCONST_WINDOW_DWORDS rebuilds the cache). Umar-Qayyum-dev's
+// builds used 10-13 for these changes on an older base: 14 keeps their caches apart.
+static u32 ShaderBinaryVersion() {
+    return 14u | (Shader::ReadConstWindowDwords() << 8);
+}
 static constexpr u32 ShaderMetaVersion = 8u; // bbport: InfoPersistent::cs_split_eligible
 static constexpr u32 PipelineKeyVersion = 6u; // bbport: Info layout (cs_split_eligible)
 /// bbport (BilalReloaded): the cache name of a shader's SPIR-V. Shaders that gained multi-wave
@@ -94,7 +100,7 @@ void RegisterShaderMeta(const Shader::Info& info,
     Serialization::Writer meta{ar};
 
     meta.Write(Serialization::ShaderMetaVersion);
-    meta.Write(Serialization::ShaderBinaryVersion);
+    meta.Write(Serialization::ShaderBinaryVersion());
 
     meta.Write(perm_hash);
     meta.Write(perm_idx);
@@ -129,7 +135,7 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
 
     u32 binary_version{};
     meta.Read(binary_version);
-    if (binary_version != Serialization::ShaderBinaryVersion) {
+    if (binary_version != Serialization::ShaderBinaryVersion()) {
         return false;
     }
 
