@@ -15,6 +15,7 @@
 #include <vector>
 #include "shader_recompiler/ir/breadth_first_search.h"
 #include "shader_recompiler/ir/ir_emitter.h"
+#include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
@@ -295,6 +296,67 @@ static void EmitBufferBarriers(IR::Program& program) {
 
 static constexpr u32 GcnSubgroupSize = 64;
 
+// bbport: workgroups larger than one wave. Their GCN code has s_barrier wherever more than one
+// wave shares data, and none where only lanes of the first wave do: the last steps of tree
+// reductions, `if (lane < 32) { lds[lane] += lds[lane + 32]; }` and so on. A barrier is added
+// where such a step rejoins: after a top-level if (not inside any other if or loop) whose
+// condition depends on the local invocation id and whose body writes shared memory. All
+// invocations reach that point. Barriers deeper in the code (the 64-thread rules in
+// SharedMemoryBarrierPass) were tried and broke other shaders (U3's sun shadows: barriers inside
+// branches whose divergence comes from data, which IsDivergent does not see). Shaders that return
+// early from inside a branch get none. The shaders of MultiwaveLdsBarriers (U3's cloth solvers)
+// get BilalReloaded's rules for several waves instead.
+static void EmitWaveStepBarriers(IR::Program& program) {
+    using Type = IR::AbstractSyntaxNode::Type;
+    std::vector<IR::Block*> merges;
+    u32 nesting{};
+    IR::Block* candidate{};
+    bool writes{};
+    for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
+        switch (node.type) {
+        case Type::If:
+            if (nesting == 0) {
+                candidate = IsDivergent(node.data.if_node.cond) ? node.data.if_node.merge : nullptr;
+                writes = false;
+            }
+            ++nesting;
+            break;
+        case Type::EndIf:
+            --nesting;
+            if (nesting == 0 && candidate && writes) {
+                merges.push_back(node.data.end_if.merge);
+            }
+            break;
+        case Type::Loop:
+            if (nesting == 0) {
+                candidate = nullptr;
+            }
+            ++nesting;
+            break;
+        case Type::Repeat:
+            --nesting;
+            break;
+        case Type::Return:
+        case Type::Unreachable:
+            if (nesting != 0) {
+                return;
+            }
+            break;
+        case Type::Block:
+            if (nesting != 0 && candidate && !writes) {
+                writes = std::ranges::any_of(node.data.block->Instructions(),
+                                             [](const IR::Inst& inst) { return IsWriteShared(inst); });
+            }
+            break;
+        case Type::Break:
+            break;
+        }
+    }
+    for (IR::Block* merge : merges) {
+        EmitBarrierAtBlockStart(merge);
+    }
+}
+
 // BilalReloaded 17 Oct 2026: GCN shaders with groups of several 64-lane waves still pass data through LDS
 // inside one wave without a barrier (the wave runs in lockstep). With 32-lane subgroups (NVIDIA)
 // the two halves of such a wave are separate warps and race: Uncharted 3's cloth solver
@@ -396,18 +458,29 @@ void SharedMemoryBarrierPass(IR::Program& program, const RuntimeInfo& runtime_in
                     !profile.needs_lds_barriers                    ? "skipped"
                     : threadgroup_size == GcnSubgroupSize          ? "inserts barriers"
                     : MultiwaveLdsBarriers(program.info.pgm_hash) ? "inserts multi-wave barriers"
-                                                                   : "skipped");
+                    : threadgroup_size > GcnSubgroupSize && WaveLdsBarriers()
+                        ? "inserts wave-step barriers"
+                        : "skipped");
         std::fflush(stdout);
     }
     // The compiler can only omit barriers when the local workgroup size is the same as the HW
     // subgroup. BilalReloaded: groups of several waves too, on GPUs with 32-lane subgroups (see
-    // MultiwaveLdsBarriers).
+    // MultiwaveLdsBarriers). bbport: other groups larger than a wave get barriers where only the
+    // first wave shared data (EmitWaveStepBarriers: U3's exposure sums lost partial sums on
+    // 32-lane subgroups, the measured brightness came out too low and the exposure went to its
+    // maximum).
     const bool multiwave = MultiwaveLdsBarriers(program.info.pgm_hash);
     const bool wave_split = profile.subgroup_size < GcnSubgroupSize;
     const bool eligible = threadgroup_size == GcnSubgroupSize ||
                           (multiwave && wave_split && threadgroup_size > GcnSubgroupSize &&
                            threadgroup_size % GcnSubgroupSize == 0);
-    if (shared_memory_size == 0 || !eligible || !profile.needs_lds_barriers) {
+    if (shared_memory_size == 0 || !profile.needs_lds_barriers) {
+        return;
+    }
+    if (!eligible) {
+        if (threadgroup_size > GcnSubgroupSize && WaveLdsBarriers()) {
+            EmitWaveStepBarriers(program);
+        }
         return;
     }
     using Type = IR::AbstractSyntaxNode::Type;

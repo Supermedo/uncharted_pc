@@ -27,11 +27,13 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 // bbport: motion shaders hold address stand-ins (10); scalar instructions split EXEC scopes (11);
-// WorkgroupSplit (12); 14 = ReadConst windows of ReadConstWindowDwords() (its value is part of
-// the version, so a different BB_READCONST_WINDOW_DWORDS rebuilds the cache). Umar-Qayyum-dev's
-// builds used 10-13 for these changes on an older base: 14 keeps their caches apart.
+// WorkgroupSplit (12); 14 = ReadConst windows of ReadConstWindowDwords() (its value is part of the version, so a
+// different BB_READCONST_WINDOW_DWORDS rebuilds the cache), SharedMemoryBarrierPass for
+// workgroups larger than a wave (WaveLdsBarriers: bit 7, so BB_WAVE_LDS_BARRIERS=0 rebuilds too).
+// Umar-Qayyum-dev's builds used 10-13 for these changes on an older base: 14 keeps their caches
+// apart.
 static u32 ShaderBinaryVersion() {
-    return 14u | (Shader::ReadConstWindowDwords() << 8);
+    return 14u | (u32(Shader::WaveLdsBarriers()) << 7) | (Shader::ReadConstWindowDwords() << 8);
 }
 static constexpr u32 ShaderMetaVersion = 8u; // bbport: InfoPersistent::cs_split_eligible
 static constexpr u32 PipelineKeyVersion = 6u; // bbport: Info layout (cs_split_eligible)
