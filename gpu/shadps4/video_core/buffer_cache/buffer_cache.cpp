@@ -310,6 +310,10 @@ bool BufferCache::DownloadOnSideQueue(VAddr page, u64 length) {
         for (const auto& copy : copies) {
             memory->TryWriteBacking(std::bit_cast<u8*>(arena->cpu_addr + copy.srcOffset),
                                     side.staging.mapped_data.data() + copy.dstOffset, copy.size);
+            // The game could not write these pages since (protected, not merged): no landing
+            // queued over them may take the GPU's bytes for the game's (readback guard).
+            NoteGpuBytesWritten(arena->cpu_addr + copy.srcOffset,
+                                side.staging.mapped_data.data() + copy.dstOffset, copy.size);
         }
     }
     for (const VAddr at : pages) {
@@ -333,7 +337,45 @@ struct BufferCache::Landing {
     vk::Buffer buffer;
     boost::container::small_vector<vk::BufferCopy, 4> copies; ///< dstOffset: in the side staging
     boost::container::small_vector<VAddr, 4> targets;         ///< guest address of each copy
+    /// Readback guard: the guest bytes of the targets when registered, laid out as the staging
+    /// (empty: unguarded). Kept up to date with GPU data that reached them meanwhile.
+    std::vector<u8> before;
 };
+
+namespace {
+// bbport readback guard (from BilalReloaded's Uncharted port, GPL v2, his GOW3_READBACK_GUARD;
+// his #30, #24, #27): GPU results land in guest memory late, after the guest was told the GPU
+// had finished (the small results ReadBackSmallWrittenBuffers defers without gating the labels,
+// on by default in Uncharted 3). When the game reused that memory in between (an area unloading,
+// a cutscene starting), the late copy overwrote its new data: in his port, crashes in the game's
+// allocator and function pointers turned to 0. Late GPU data now never overwrites a 64-byte line
+// (the merge's block, ForEachShadowRun) the game changed since the copy was registered and not
+// to the GPU's value. Downloads that happen meanwhile (DownloadOnSideQueue, DownloadMemory) are
+// not the game's writes: they update the snapshots (NoteGpuBytesWritten), as a landing does for
+// the landings behind it. The synchronous paths need no guard: the merge already keeps the
+// blocks the game changed. Logged as "Readback guard: kept ..."; BB_READBACK_GUARD=0: off (the
+// GPU's bytes win, as before).
+constexpr u64 GuardLine = 64;
+bool ReadbackGuardEnabled() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("BB_READBACK_GUARD");
+        const bool on = !(env && env[0] == '0');
+        if (!on) {
+            std::printf("Readback guard: off (BB_READBACK_GUARD=0)\n");
+            std::fflush(stdout);
+        }
+        return on;
+    }();
+    return enabled;
+}
+std::atomic<u32> guard_lines{0}, guard_logged{0};
+std::atomic<u64> guard_bytes{0}, guard_landings{0};
+/// The first 16 kept lines, then the 32nd, 64th, ...
+bool GuardLogNow() {
+    const u32 seen = guard_logged.fetch_add(1, std::memory_order_relaxed);
+    return seen < 16 || (seen & (seen + 1)) == 0;
+}
+} // namespace
 
 bool BufferCache::DeferGuestCopy(VAddr src, VAddr dst, u64 size, bool guest_part, bool gated) {
     static const bool enabled = [] {
@@ -393,6 +435,22 @@ bool BufferCache::DeferGuestCopy(VAddr src, VAddr dst, u64 size, bool guest_part
         std::scoped_lock lk{landing_mutex};
         if (landing_stop) {
             return false;
+        }
+        // Readback guard: the guest bytes now (after the guest part), taken under the lock that
+        // orders them with the landings and downloads updating queued snapshots.
+        if (ReadbackGuardEnabled()) {
+            landing->before.resize(total);
+            bool read = true;
+            for (size_t i = 0; i < landing->copies.size() && read; ++i) {
+                read = memory->TryReadBacking(landing->targets[i],
+                                              landing->before.data() + landing->copies[i].dstOffset,
+                                              landing->copies[i].size);
+            }
+            if (read) {
+                guarded_landings.fetch_add(1, std::memory_order_release);
+            } else {
+                landing->before.clear(); // lands unguarded, as before
+            }
         }
         if (gated) {
             landing->seq = ++landing_registered_seq;
@@ -511,13 +569,167 @@ bool BufferCache::ExecuteLanding(Landing& landing) {
         }
         Vulkan::Check(side.device.resetFences(*side.fence));
         side.staging.Invalidate(0, total);
-        for (size_t i = 0; i < landing.copies.size(); ++i) {
-            memory->TryWriteBacking(reinterpret_cast<void*>(landing.targets[i]),
-                                    side.staging.mapped_data.data() + landing.copies[i].dstOffset,
-                                    landing.copies[i].size);
+        if (!landing.before.empty()) {
+            LandGuarded(landing, side.staging.mapped_data.data());
+        } else {
+            for (size_t i = 0; i < landing.copies.size(); ++i) {
+                memory->TryWriteBacking(reinterpret_cast<void*>(landing.targets[i]),
+                                        side.staging.mapped_data.data() + landing.copies[i].dstOffset,
+                                        landing.copies[i].size);
+            }
         }
     }
     return true;
+}
+
+// Called with the side queue's lock held (the staged bytes); takes landing_mutex, so that the
+// snapshots it compares with and updates do not change meanwhile.
+void BufferCache::LandGuarded(Landing& landing, const u8* staged) {
+    static thread_local std::vector<u8> pre;
+    std::scoped_lock lk{landing_mutex};
+    for (size_t i = 0; i < landing.copies.size(); ++i) {
+        const auto& copy = landing.copies[i];
+        const VAddr target = landing.targets[i];
+        const VAddr target_end = target + copy.size;
+        const u8* gpu = staged + copy.dstOffset;
+        const u8* before = landing.before.data() + copy.dstOffset;
+        pre.resize(copy.size);
+        if (!memory->TryReadBacking(target, pre.data(), copy.size)) {
+            memory->TryWriteBacking(reinterpret_cast<void*>(target), gpu, copy.size);
+            continue;
+        }
+        // [a, b) of the target takes the GPU's bytes. Shadowed pages (ShadowGpuData) and the
+        // landings queued behind this one learn that these bytes are GPU data, not the game's:
+        // the merge would upload them as the game's and a later landing would keep them.
+        const auto land = [&](VAddr a, VAddr b) {
+            const u8* data = gpu + (a - target);
+            const u8* old = pre.data() + (a - target);
+            memory->TryWriteBacking(reinterpret_cast<void*>(a), data, b - a);
+            if (shadow_pages.load(std::memory_order_relaxed)) {
+                std::scoped_lock shadow_lk{shadow_mutex};
+                for (VAddr page = Common::AlignDown(a, TRACKER_BYTES_PER_PAGE); page < b;
+                     page += TRACKER_BYTES_PER_PAGE) {
+                    const auto it = shadows.find(page);
+                    if (it == shadows.end()) {
+                        continue;
+                    }
+                    for (auto& shadow : it->second) {
+                        const VAddr lo = std::max(a, shadow.start);
+                        const VAddr hi = std::min<VAddr>(b, shadow.start + shadow.bytes.size());
+                        if (lo < hi) {
+                            std::memcpy(shadow.bytes.data() + (lo - shadow.start),
+                                        data + (lo - a), hi - lo);
+                        }
+                    }
+                }
+            }
+            for (const auto& later : landing_queue) {
+                if (later->before.empty()) {
+                    continue;
+                }
+                for (size_t j = 0; j < later->copies.size(); ++j) {
+                    const VAddr lo = std::max(a, later->targets[j]);
+                    const VAddr hi = std::min(b, later->targets[j] + later->copies[j].size);
+                    if (lo >= hi) {
+                        continue;
+                    }
+                    // Bytes the later landing saw as they were before this one take its values;
+                    // bytes the game changed in between stay as the later landing saw them.
+                    u8* snapshot = later->before.data() + later->copies[j].dstOffset +
+                                   (lo - later->targets[j]);
+                    for (VAddr x = lo; x < hi;) {
+                        const VAddr x_end = std::min(Common::AlignDown(x, GuardLine) + GuardLine, hi);
+                        const u8* was = old + (x - a);
+                        const u8* now = data + (x - a);
+                        u8* seen = snapshot + (x - lo);
+                        if (std::memcmp(seen, was, x_end - x) == 0) {
+                            std::memcpy(seen, now, x_end - x);
+                        } else {
+                            for (u64 y = 0; y < x_end - x; ++y) {
+                                if (seen[y] == was[y]) {
+                                    seen[y] = now[y];
+                                }
+                            }
+                        }
+                        x = x_end;
+                    }
+                }
+            }
+        };
+        VAddr cursor = target;
+        for (VAddr line = target; line < target_end;) {
+            const VAddr line_end = std::min(Common::AlignDown(line, GuardLine) + GuardLine, target_end);
+            const u64 k = line - target;
+            const u64 m = line_end - line;
+            // Changed since the copy was registered, and not to the GPU's value: the game wrote it
+            // after the GPU (it had seen the GPU's work as done), so the game's value is newer.
+            if (std::memcmp(pre.data() + k, before + k, m) != 0 &&
+                std::memcmp(pre.data() + k, gpu + k, m) != 0) {
+                if (line > cursor) {
+                    land(cursor, line);
+                }
+                cursor = line_end;
+                const u32 lines = guard_lines.fetch_add(1, std::memory_order_relaxed) + 1;
+                guard_bytes.fetch_add(m, std::memory_order_relaxed);
+                if (GuardLogNow()) {
+                    std::printf("Readback guard: kept %llu bytes at %#llx that the game wrote after the "
+                                "GPU (landing of %#llx+%llu, tick %llu; %u lines, %llu bytes so far)\n",
+                                static_cast<unsigned long long>(m),
+                                static_cast<unsigned long long>(line),
+                                static_cast<unsigned long long>(target),
+                                static_cast<unsigned long long>(copy.size),
+                                static_cast<unsigned long long>(landing.tick), lines,
+                                static_cast<unsigned long long>(guard_bytes.load()));
+                    std::fflush(stdout);
+                }
+            }
+            line = line_end;
+        }
+        if (target_end > cursor) {
+            land(cursor, target_end);
+        }
+    }
+    // BB_FRAME_STATS=1: how many landings the guard checked, once a minute.
+    static const bool stats = [] {
+        const char* env = std::getenv("BB_FRAME_STATS");
+        return env && env[0] == '1';
+    }();
+    const u64 landings = guard_landings.fetch_add(1, std::memory_order_relaxed) + 1;
+    static auto last_report = std::chrono::steady_clock::now();
+    if (stats && std::chrono::steady_clock::now() - last_report >= std::chrono::seconds(60)) {
+        last_report = std::chrono::steady_clock::now();
+        std::printf("Readback guard: %llu landings checked, %u lines kept (%llu bytes) so far\n",
+                    static_cast<unsigned long long>(landings), guard_lines.load(),
+                    static_cast<unsigned long long>(guard_bytes.load()));
+    }
+}
+
+void BufferCache::NoteGpuBytesWritten(VAddr address, const u8* data, u64 size) {
+    if (guarded_landings.load(std::memory_order_acquire) == 0) {
+        return;
+    }
+    const VAddr end = address + size;
+    std::scoped_lock lk{landing_mutex};
+    const auto update = [&](Landing& landing) {
+        if (landing.before.empty()) {
+            return;
+        }
+        for (size_t i = 0; i < landing.copies.size(); ++i) {
+            const VAddr lo = std::max(address, landing.targets[i]);
+            const VAddr hi = std::min(end, landing.targets[i] + landing.copies[i].size);
+            if (lo < hi) {
+                std::memcpy(landing.before.data() + landing.copies[i].dstOffset +
+                                (lo - landing.targets[i]),
+                            data + (lo - address), hi - lo);
+            }
+        }
+    };
+    for (const auto& landing : landing_queue) {
+        update(*landing);
+    }
+    if (landing_current) {
+        update(*landing_current);
+    }
 }
 
 void BufferCache::LandingWorker() {
@@ -544,17 +756,23 @@ void BufferCache::LandingWorker() {
         }
         const auto landing = std::move(landing_queue.front());
         landing_queue.pop_front();
+        landing_current = landing.get();
         lk.unlock();
         // Lands without data when cancelled at shutdown or when the wait for the GPU failed:
         // the labels behind it go on either way.
         ExecuteLanding(*landing);
         lk.lock();
+        landing_current = nullptr;
+        if (!landing->before.empty()) {
+            guarded_landings.fetch_sub(1, std::memory_order_release);
+        }
         landing_done_seq = landing->seq;
         landing_done.store(landing->seq, std::memory_order_release);
         landing_done_cv.notify_all();
     }
     // Shutdown: what is still pending is dropped, nobody waits for it any more.
     landing_queue.clear();
+    guarded_landings.store(0, std::memory_order_release);
     gated_labels.clear();
     gate_outstanding.store(0, std::memory_order_release);
     landing_done_seq = landing_registered_seq;
@@ -1064,6 +1282,30 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     }
     for (const auto& [address, bytes] : guest_bytes) {
         memory->TryWriteBacking(reinterpret_cast<void*>(address), bytes.data(), bytes.size());
+    }
+    // Readback guard: landings queued over these bytes take the GPU's data written here as not
+    // the game's; the game's own blocks written back over it (guest_bytes, ascending) stay its.
+    if (guarded_landings.load(std::memory_order_acquire) != 0) {
+        for (const auto& copy : copies) {
+            const VAddr start = arena_base + copy.srcOffset;
+            const VAddr end = start + copy.size;
+            const u8* data = download.mapped + (copy.dstOffset - download.offset);
+            VAddr cursor = start;
+            for (const auto& [address, bytes] : guest_bytes) {
+                const VAddr lo = std::max(address, cursor);
+                const VAddr hi = std::min<VAddr>(address + bytes.size(), end);
+                if (lo >= hi) {
+                    continue;
+                }
+                if (lo > cursor) {
+                    NoteGpuBytesWritten(cursor, data + (cursor - start), lo - cursor);
+                }
+                cursor = hi;
+            }
+            if (end > cursor) {
+                NoteGpuBytesWritten(cursor, data + (cursor - start), end - cursor);
+            }
+        }
     }
     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
 }

@@ -258,6 +258,15 @@ private:
     bool ExecuteLanding(Landing& landing);
     bool WaitLandingTick(u64 tick);
     std::atomic<bool> landing_exited{false};
+    /// bbport readback guard (from BilalReloaded's Uncharted port, GPL v2): a landing writes its
+    /// GPU bytes only into 64-byte lines the game left as they were when it was registered
+    /// (Landing::before). The landing being executed (under landing_mutex), the number of queued
+    /// landings with a snapshot, and the snapshots' upkeep when GPU data reaches guest memory
+    /// another way (a download), which is not the game's write.
+    Landing* landing_current{nullptr};
+    std::atomic<u32> guarded_landings{0};
+    void LandGuarded(Landing& landing, const u8* staged);
+    void NoteGpuBytesWritten(VAddr address, const u8* data, u64 size);
 
     std::unique_ptr<FaultManager> fault_manager;
     std::unique_ptr<Buffer> bda_pagetable_buffer;
