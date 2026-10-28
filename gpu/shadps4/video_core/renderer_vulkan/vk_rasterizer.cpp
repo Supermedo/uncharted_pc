@@ -2499,6 +2499,8 @@ void Rasterizer::Finish() {
 
 void Rasterizer::OnSubmit() {
     DrainDrawPipe();
+    // bbport: with the draw pipe drained, nothing else binds arena memory meanwhile.
+    buffer_cache.ReclaimArenaMemory();
     if (fault_process_pending) {
         fault_process_pending = false;
         buffer_cache.ProcessFaultBuffer();

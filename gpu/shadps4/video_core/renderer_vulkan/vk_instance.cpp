@@ -1055,7 +1055,8 @@ void Instance::ReportMemory(const char* why) const {
         vma_block_count += vma[heap].statistics.blockCount;
     }
     std::printf("VRAM%s%s: allocs %llu+%llu (limit %u); process %llu MiB, driver budget %llu of %llu MiB; VMA blocks %llu MiB, "
-                "allocations %llu MiB; images %llu (%llu MiB), arenas %llu (%llu MiB, %llu MiB in system memory), buffers "
+                "allocations %llu MiB; images %llu (%llu MiB), arenas %llu (%llu MiB, %llu MiB in system memory, "
+                "%llu MiB bound, %llu MiB given back so far), buffers "
                 "%llu MiB; allocation failures %llu, recovered %llu, host fallbacks %llu\n",
                 why[0] ? " " : "", why, (unsigned long long)vma_block_count,
                 (unsigned long long)Vram::arena_count.load(),
@@ -1067,6 +1068,8 @@ void Instance::ReportMemory(const char* why) const {
                 (unsigned long long)Vram::arena_count.load(),
                 (unsigned long long)(Vram::arena_bytes.load() >> 20),
                 (unsigned long long)(Vram::arena_host_bytes.load() >> 20),
+                (unsigned long long)(Vram::arena_bound_bytes.load() >> 20),
+                (unsigned long long)(Vram::arena_released_bytes.load() >> 20),
                 (unsigned long long)(Vram::buffer_bytes.load() >> 20),
                 (unsigned long long)Vram::failed_allocs.load(),
                 (unsigned long long)Vram::recovered_allocs.load(),

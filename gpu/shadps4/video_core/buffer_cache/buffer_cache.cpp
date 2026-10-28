@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
+#include <cstring>
 #include <magic_enum/magic_enum.hpp>
 #include "bbport_copy.h"
 #include "bbport_toggles.h"
@@ -1382,6 +1383,7 @@ void BufferCache::SynchronizeDmaBuffers() {
 }
 
 const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
+    TouchArenaWindows(first_block, last_block); // in use (ReclaimArenaMemory)
     const u64 first_page = first_block >> blocks_per_arena_page_shift;
     const u64 last_page = last_block >> blocks_per_arena_page_shift;
     ASSERT_MSG(last_page - first_page <= 1,
@@ -1537,9 +1539,49 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     }
     BbStats::Timer timer{BbStats::t_resident};
 
-    const u64 needed = u64{resident_blocks} << block_shift;
+    // bbport (from BilalReloaded's Uncharted port, GPL v2; his #95): memory given back by
+    // ReclaimArenaMemory is bound again first; new memory only for what it does not cover.
+    // Unbinds of these ranges still pending (released and used again before they were
+    // submitted) are dropped.
+    struct Piece {
+        u64 start, end;
+        vk::DeviceMemory memory;
+        u64 offset; ///< bytes into `memory`
+    };
+    boost::container::small_vector<Piece, 8> pieces;
+    boost::container::small_vector<std::pair<u64, u64>, 8> fresh;
+    u64 fresh_blocks = 0;
+    for (const auto& range : bind_ranges) {
+        if (has_pending_unbinds) {
+            TrimPendingUnbinds(arena, range.start, range.end);
+        }
+        u64 start = range.start;
+        while (start < range.end && !free_runs.empty()) {
+            auto& run = free_runs.back();
+            const u64 count = std::min(run.blocks, range.end - start);
+            pieces.push_back({start, start + count, run.memory, run.offset});
+            run.offset += count << block_shift;
+            run.blocks -= count;
+            if (run.blocks == 0) {
+                free_runs.pop_back();
+            }
+            start += count;
+        }
+        if (start < range.end) {
+            fresh.emplace_back(start, range.end);
+            fresh_blocks += range.end - start;
+        }
+    }
     vk::DeviceMemory device_memory{};
-    const u64 chunk_offset = AllocateArenaMemory(needed, device_memory);
+    if (fresh_blocks != 0) {
+        u64 memory_offset = AllocateArenaMemory(fresh_blocks << block_shift, device_memory);
+        for (const auto& [start, end] : fresh) {
+            pieces.push_back({start, end, device_memory, memory_offset});
+            memory_offset += (end - start) << block_shift;
+        }
+    }
+    bound_blocks += resident_blocks;
+    Vulkan::Vram::arena_bound_bytes.store(bound_blocks << block_shift, std::memory_order_relaxed);
     static const bool arena_log = [] {
         const char* env = std::getenv("BB_ARENA_LOG");
         return env && env[0] == '1';
@@ -1555,11 +1597,12 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         }
 #endif
         std::printf("Arena: thread '%s'\n", thread_name);
-        std::printf("Arena: memory 0x%llx (%u blocks) for guest 0x%llx-0x%llx, arena 0x%llx, %s, "
-                    "pending binds %zu\n",
+        std::printf("Arena: memory 0x%llx (%u blocks, %llu of them given back before) for guest "
+                    "0x%llx-0x%llx, arena 0x%llx, %s, pending binds %zu\n",
                     static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(
                         static_cast<VkDeviceMemory>(device_memory))),
-                    resident_blocks, static_cast<unsigned long long>(first_block << block_shift),
+                    resident_blocks, static_cast<unsigned long long>(resident_blocks - fresh_blocks),
+                    static_cast<unsigned long long>(first_block << block_shift),
                     static_cast<unsigned long long>((last_block + 1) << block_shift),
                     static_cast<unsigned long long>(arena->cpu_addr),
                     AmdGpu::Liverpool::OnProcessorThread() ? "GPU thread" : "OTHER THREAD",
@@ -1570,16 +1613,15 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     const auto staging =
         staging_pool.Request(resident_blocks * sizeof(vk::DeviceAddress), MemoryType::HostUncached);
 
-    u64 memory_offset = chunk_offset;
     ArenaBinds* binds = BindsForArena(arena);
     auto* bda_addrs = reinterpret_cast<vk::DeviceAddress*>(staging.mapped);
     u64 offset = staging.offset;
-    for (const auto& range : bind_ranges) {
+    for (const auto& range : pieces) {
         Backing backing;
         backing.start = range.start;
         backing.end = range.end;
-        backing.memory = device_memory;
-        backing.offset = memory_offset;
+        backing.memory = range.memory;
+        backing.offset = range.offset;
         resident_ranges.Add(backing);
 
         LOG_INFO(Render, "Making range start={}, end={} resident", backing.start, backing.end);
@@ -1587,8 +1629,8 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         const auto& bind = binds->binds.emplace_back(vk::SparseMemoryBind{
             .resourceOffset = (range.start << block_shift) - arena->cpu_addr,
             .size = (range.end - range.start) << block_shift,
-            .memory = device_memory,
-            .memoryOffset = memory_offset,
+            .memory = range.memory,
+            .memoryOffset = range.offset,
         });
         if ((range.start << block_shift) < arena->cpu_addr ||
             bind.resourceOffset + bind.size > arena->size_bytes) {
@@ -1601,7 +1643,6 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
                         static_cast<unsigned long long>(first_block << block_shift),
                         static_cast<unsigned long long>((last_block + 1) << block_shift));
         }
-        memory_offset += bind.size;
 
         for (u32 block = 0; block < bind.size; block += block_size) {
             *(bda_addrs++) = arena->BufferDeviceAddress() + bind.resourceOffset + block;
@@ -1613,6 +1654,218 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
 
     staging.Flush();
     runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
+}
+
+void BufferCache::TrimPendingUnbinds(const Buffer* arena, u64 first_block, u64 end_block) {
+    const u64 lo = (first_block << block_shift) - arena->cpu_addr;
+    const u64 hi = (end_block << block_shift) - arena->cpu_addr;
+    for (auto& pending : pending_binds) {
+        if (pending.arena != arena) {
+            continue;
+        }
+        decltype(pending.binds) kept;
+        bool changed = false;
+        for (const auto& bind : pending.binds) {
+            if (bind.memory || bind.resourceOffset >= hi || bind.resourceOffset + bind.size <= lo) {
+                kept.push_back(bind);
+                continue;
+            }
+            changed = true;
+            if (bind.resourceOffset < lo) {
+                kept.push_back({.resourceOffset = bind.resourceOffset, .size = lo - bind.resourceOffset});
+            }
+            if (bind.resourceOffset + bind.size > hi) {
+                kept.push_back({.resourceOffset = hi, .size = bind.resourceOffset + bind.size - hi});
+            }
+        }
+        if (changed) {
+            pending.binds = std::move(kept);
+        }
+    }
+}
+
+u64 BufferCache::ReleaseArenaBlocks(u64 first_block, u64 end_block) {
+    // Backing offsets are bytes into the memory, its ends blocks.
+    const auto cut = [this](const Backing& backing, u64 a, u64 b) {
+        Backing part = backing;
+        part.start = a;
+        part.end = b;
+        part.offset = backing.offset + ((a - backing.start) << block_shift);
+        return part;
+    };
+    boost::container::small_vector<Backing, 8> pieces;
+    resident_ranges.ForEachInRange(first_block, end_block, [&](const Backing& backing) {
+        const u64 start = std::max(first_block, backing.start);
+        const u64 end = std::min(end_block, backing.end);
+        if (start < end) {
+            pieces.push_back(cut(backing, start, end));
+        }
+    });
+    if (pieces.empty()) {
+        return 0;
+    }
+    resident_ranges.Remove(first_block, end_block, cut);
+    u64 blocks = 0;
+    for (const auto& piece : pieces) {
+        blocks += piece.end - piece.start;
+    }
+    // The page table entries of the blocks become 0, as for memory never made resident (shaders
+    // reading guest memory directly then fault it in again instead of reading another range's).
+    boost::container::small_vector<vk::BufferCopy, 8> copies;
+    const auto staging =
+        staging_pool.Request(blocks * sizeof(vk::DeviceAddress), MemoryType::HostUncached);
+    std::memset(staging.mapped, 0, blocks * sizeof(vk::DeviceAddress));
+    u64 offset = staging.offset;
+    for (const auto& piece : pieces) {
+        const VAddr address = piece.start << block_shift;
+        const u64 size = (piece.end - piece.start) << block_shift;
+        const Buffer* arena = address_space[address >> arena_page_bits];
+        ASSERT_MSG(arena && address >= arena->cpu_addr &&
+                       address + size <= arena->cpu_addr + arena->size_bytes,
+                   "Released arena range outside its arena");
+        BindsForArena(arena)->binds.push_back({
+            .resourceOffset = address - arena->cpu_addr,
+            .size = size,
+        });
+        quarantined_runs.push_back({piece.memory, piece.offset, piece.end - piece.start});
+        // The guest copy is the only one now: the next use uploads it.
+        memory_tracker->MarkRegionAsCpuModified(address, size);
+        const u64 copy_size = (piece.end - piece.start) * sizeof(vk::DeviceAddress);
+        copies.emplace_back(offset, piece.start * sizeof(vk::DeviceAddress), copy_size);
+        offset += copy_size;
+    }
+    staging.Flush();
+    runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
+    has_pending_unbinds = true;
+    bound_blocks -= blocks;
+    Vulkan::Vram::arena_bound_bytes.store(bound_blocks << block_shift, std::memory_order_relaxed);
+    Vulkan::Vram::arena_released_bytes.fetch_add(blocks << block_shift, std::memory_order_relaxed);
+    return blocks;
+}
+
+void BufferCache::ReclaimArenaMemory() {
+    // bbport (from BilalReloaded's Uncharted port, GPL v2; his #95): the arenas only grew. Every
+    // range the GPU ever used stayed bound to video memory (his laptop, Uncharted 2, 16 min with
+    // one level change: 320 -> 1,920 MiB, never less; a 0.3.8 log here: "Texture cache: memory
+    // pressure, 2973 of 2513 MiB" before a crash). Through a long session that fills cards with
+    // 4-8 GB, and the driver then moves memory to system RAM (frame rate falling) or runs out.
+    // Now, once the arenas hold more than their limit, 1 MiB windows of guest memory no arena use
+    // touched for BB_ARENA_RECLAIM_AGE_S (default 60) are given back, oldest first, until the
+    // arenas hold 3/4 of it: only windows without GPU-written data (the guest copy is complete
+    // there), whose last use the GPU has finished. Their memory is bound again before new memory
+    // is carved, so the arenas stay near the limit. BB_ARENA_LIMIT_MB (default a quarter of video
+    // memory, at least 768); BB_ARENA_RECLAIM=0: off.
+    static const bool enabled = [] {
+        const char* env = std::getenv("BB_ARENA_RECLAIM");
+        return !(env && env[0] == '0');
+    }();
+    if (!enabled) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_reclaim_epoch) {
+        return;
+    }
+    next_reclaim_epoch = now + std::chrono::seconds(2);
+    u16 epoch_now = static_cast<u16>(reclaim_epoch.load(std::memory_order_relaxed) + 1);
+    if (epoch_now == 0) {
+        epoch_now = 1;
+    }
+    reclaim_epoch.store(epoch_now, std::memory_order_relaxed);
+    epoch_start_tick[epoch_now % ReclaimEpochRing] = scheduler.CurrentTick();
+
+    static const u64 limit = [this] {
+        u64 mib = 0;
+        if (const char* env = std::getenv("BB_ARENA_LIMIT_MB"); env && env[0]) {
+            mib = std::strtoull(env, nullptr, 10);
+        } else {
+            const auto& props = instance.GetMemoryProperties();
+            const auto& heap = props.memoryHeaps[props.memoryTypes[arena_memory_type_index].heapIndex];
+            // The simulated card (BB_TEST_VRAM_MB) counts as the card.
+            const u64 card = Vulkan::Vram::TestLimit() ? Vulkan::Vram::TestLimit() : heap.size;
+            mib = std::max<u64>(768, (card >> 20) / 4);
+            // Arenas in system memory (integrated GPUs) share it with the game: at most 2 GiB,
+            // an eighth of the heap on smaller systems.
+            if (!(heap.flags & vk::MemoryHeapFlagBits::eDeviceLocal)) {
+                mib = std::max<u64>(768, std::min<u64>(2048, (heap.size >> 20) / 8));
+            }
+        }
+        std::printf("GPU: buffer arenas give back memory unused for a while above %llu MiB "
+                    "(BB_ARENA_LIMIT_MB; BB_ARENA_RECLAIM=0: off)\n",
+                    static_cast<unsigned long long>(mib));
+        std::fflush(stdout);
+        return std::max<u64>(mib, 64) << 20;
+    }();
+    static const u16 age_epochs = [] {
+        const char* env = std::getenv("BB_ARENA_RECLAIM_AGE_S");
+        const int seconds = env && env[0] ? std::atoi(env) : 60;
+        return static_cast<u16>(std::clamp(seconds, 6, 2 * (int(ReclaimEpochRing) - 4)) / 2);
+    }();
+    if ((bound_blocks << block_shift) <= limit) {
+        return;
+    }
+    const u64 target = limit / 4 * 3;
+
+    // Windows with resident memory, the longest unused first.
+    std::vector<std::pair<u16, u64>> candidates;
+    u64 previous = ~u64{0};
+    for (const auto& backing : resident_ranges) {
+        const u64 first = (backing.start << block_shift) >> ReclaimWindowBits;
+        const u64 last = ((backing.end << block_shift) - 1) >> ReclaimWindowBits;
+        for (u64 w = first; w <= last; ++w) {
+            if (w == previous) {
+                continue;
+            }
+            previous = w;
+            const u16 epoch = window_epoch[w].load(std::memory_order_relaxed);
+            const u16 age = static_cast<u16>(epoch_now - epoch);
+            if (epoch && age < age_epochs) {
+                continue;
+            }
+            candidates.emplace_back(epoch ? age : u16(0xFFFF), w);
+        }
+    }
+    std::ranges::sort(candidates, std::greater{});
+
+    auto* semaphore = scheduler.GetWorkSemaphore();
+    semaphore->Refresh();
+    u64 released = 0;
+    u32 windows = 0, busy = 0;
+    for (const auto& [age, w] : candidates) {
+        if ((bound_blocks << block_shift) <= target) {
+            break;
+        }
+        const VAddr lo = w << ReclaimWindowBits;
+        const u64 size = u64{1} << ReclaimWindowBits;
+        // The GPU has finished everything submitted up to the end of the window's last epoch.
+        if (const u16 epoch = window_epoch[w].load(std::memory_order_relaxed);
+            epoch && age < ReclaimEpochRing - 2 &&
+            !semaphore->IsFree(epoch_start_tick[static_cast<u16>(epoch + 1) % ReclaimEpochRing])) {
+            ++busy;
+            continue;
+        }
+        // GPU data only the arena holds is never given back (nor data merged with the guest's).
+        if (gpu_modified_ranges.Intersects(lo, size) || memory_tracker->IsRegionGpuModified(lo, size)) {
+            ++busy;
+            continue;
+        }
+        if (const u64 blocks = ReleaseArenaBlocks(lo >> block_shift, (lo + size) >> block_shift)) {
+            released += blocks;
+            ++windows;
+        }
+    }
+    // Windows kept for good (GPU data) would repeat the line every 2 s: then once a minute.
+    static auto last_kept_report = std::chrono::steady_clock::time_point{};
+    if (windows || (busy && now - last_kept_report >= std::chrono::seconds(60))) {
+        last_kept_report = now;
+        std::printf("GPU: buffer arenas gave back %llu MiB (%u windows unused for %u s or more; %u "
+                    "kept: GPU data or in use); %llu MiB in use, limit %llu MiB\n",
+                    static_cast<unsigned long long>((released << block_shift) >> 20), windows,
+                    u32(age_epochs) * 2, busy,
+                    static_cast<unsigned long long>((bound_blocks << block_shift) >> 20),
+                    static_cast<unsigned long long>(limit >> 20));
+        std::fflush(stdout);
+    }
 }
 
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
@@ -1949,6 +2202,12 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     }
 
     pending_binds.clear();
+    // bbport (ReclaimArenaMemory): memory whose unbinds are now submitted may be bound elsewhere.
+    if (has_pending_unbinds) {
+        has_pending_unbinds = false;
+        free_runs.insert(free_runs.end(), quarantined_runs.begin(), quarantined_runs.end());
+        quarantined_runs.clear();
+    }
 }
 
 } // namespace VideoCore

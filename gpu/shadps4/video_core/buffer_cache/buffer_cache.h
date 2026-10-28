@@ -6,6 +6,7 @@
 #include "bbport_copy.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -158,6 +159,12 @@ public:
     /// Commits pending sparse buffer memory binds. Must be called before every scheduler submit.
     void SubmitPendingArenaBinds(Vulkan::SubmitInfo& info);
 
+    /// bbport (from BilalReloaded's Uncharted port, GPL v2; his #95): gives back the arena memory
+    /// of 1 MiB windows the game has not used for a while, once the arenas hold more than their
+    /// limit. Called per submission on the GPU thread with the draw pipe drained (does its work
+    /// every 2 s).
+    void ReclaimArenaMemory();
+
     /// bbport: the arenas' guest and GPU address ranges and the resident block ranges (GPU
     /// crash report).
     void DumpArenas() const;
@@ -292,6 +299,40 @@ private:
     u32 block_shift{};
     u32 blocks_per_arena_page{};
     u32 blocks_per_arena_page_shift{};
+
+    /// bbport (ReclaimArenaMemory, from BilalReloaded's Uncharted port, GPL v2): the 2 s epoch in
+    /// which each 1 MiB window of guest GPU memory was last used through an arena (0: never), the
+    /// scheduler tick at the start of each recent epoch, and arena memory given back (bound again
+    /// before new memory is carved; quarantined until its unbinds are submitted).
+    static constexpr u32 ReclaimWindowBits = 20;
+    static constexpr u32 ReclaimEpochRing = 64;
+    std::unique_ptr<std::atomic<u16>[]> window_epoch{
+        new std::atomic<u16>[u64{1} << (ADDRESS_SPACE_BITS - ReclaimWindowBits)]{}};
+    std::atomic<u16> reclaim_epoch{1};
+    std::chrono::steady_clock::time_point next_reclaim_epoch{};
+    std::array<u64, ReclaimEpochRing> epoch_start_tick{};
+    struct FreeRun {
+        vk::DeviceMemory memory;
+        u64 offset; ///< bytes into `memory`
+        u64 blocks;
+    };
+    std::vector<FreeRun> free_runs, quarantined_runs;
+    u64 bound_blocks{0};
+    bool has_pending_unbinds{false};
+    void TouchArenaWindows(u64 first_block, u64 last_block) {
+        const u16 epoch = reclaim_epoch.load(std::memory_order_relaxed);
+        const u64 last = std::min<u64>((last_block << block_shift) >> ReclaimWindowBits,
+                                       (u64{1} << (ADDRESS_SPACE_BITS - ReclaimWindowBits)) - 1);
+        for (u64 w = (first_block << block_shift) >> ReclaimWindowBits; w <= last; ++w) {
+            if (window_epoch[w].load(std::memory_order_relaxed) != epoch) {
+                window_epoch[w].store(epoch, std::memory_order_relaxed);
+            }
+        }
+    }
+    /// Releases the resident blocks in [first_block, end_block); returns how many.
+    u64 ReleaseArenaBlocks(u64 first_block, u64 end_block);
+    /// Drops pending unbinds of `arena` inside [first_block, end_block) (bound again).
+    void TrimPendingUnbinds(const Buffer* arena, u64 first_block, u64 end_block);
 };
 
 } // namespace VideoCore

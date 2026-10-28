@@ -73,6 +73,8 @@ inline bool Log() {
 // Bytes by owner (device-local memory the port allocated).
 inline std::atomic<u64> image_bytes{0}, image_count{0};
 inline std::atomic<u64> arena_bytes{0}, arena_count{0}, arena_host_bytes{0};
+/// Arena memory bound to guest ranges now, and given back so far (BufferCache::ReclaimArenaMemory).
+inline std::atomic<u64> arena_bound_bytes{0}, arena_released_bytes{0};
 inline std::atomic<u64> buffer_bytes{0}; ///< device-local VMA buffers
 // Set by the instance: whether `bytes` more device-local memory fit the (simulated) card.
 inline bool (*allows)(u64 bytes) = nullptr;
