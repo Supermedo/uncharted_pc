@@ -645,6 +645,44 @@ static void __attribute__((ms_abi)) ndgi_end(uint64_t rdi, uint64_t rsi, uint64_
     (void)rdi; (void)rsi; (void)image; (void)r14; (void)regs;
     runtime_ndgi_open=0;
 }
+/* The shader constant tables (U1 1.02 0x63df10, U2 0xd645f0, U3 0x12d6cf0; the same function in
+ * 1.00): a 0x28-byte header at rdi, then edx entries of 0x30 bytes, filled by a leaf function that
+ * keeps its entry counters and store pointers below rsp. The tables lie in a ring next to GPU data,
+ * so a store can fault on a page the GPU tracker protected, Windows builds the exception frame over
+ * those locals (red_zone.c), and a later draw calls the null member a stale word picks ("execute
+ * access to 0", #0 guest offset 0x641532). red_zone.c moves such stores out of the way, but not
+ * where it gets no thunk memory (a 0.3.8 log: 0x63df24 "not rewritten", then that crash). At the
+ * function's start, before anything lives below rsp, each page of the table is now written once
+ * (lock or byte [p], 0: no value changes), so a protected page faults here, harmlessly.
+ * BilalReloaded's fix (his Uncharted port, GPL v2: a stub in a dead assert path), as a callback. */
+static void __attribute__((ms_abi)) constant_table_pretouch(uint64_t rdi, uint64_t rsi, uint64_t image,
+                                                            uint64_t r14, const RuntimeGuestRegs *regs) {
+    (void)rsi; (void)image; (void)r14;
+    const uint64_t last=rdi+(uint64_t)(uint32_t)regs->rdx*0x30+0x27;
+    for (uint64_t p=rdi; p<=last; p=(p|0xfff)+1)
+        __asm__ volatile("lock orb $0, (%0)" : : "r"((uintptr_t)p) : "memory");
+}
+/* The particle setup's run grouping (particle-setup.cpp; the same leaf in all three games, 1.02 U2
+ * 0xd09580, 1.00 U2 0x661150) keeps its loop bounds below rsp: [rsp-8] = array + 0x10 and
+ * [rsp-0x10] = count - 1 (1.00: 1 - count). A fault inside it ruins [rsp-0x10], the end-of-array
+ * test fails and the look-ahead dereferences the entry past the end: U2's most common crash, "read
+ * access to 0 at guest offset 0xd09665", often around trains. The reloads now take the values from
+ * r10 (array) and r11 (count), which the function sets in its prologue and never changes; same
+ * length, in place. 1.00 rebuilds rcx's i + 1 - count in r8 (rcx is zeroed right after; xor r13d
+ * follows, so the flags sub and inc set are dead). BilalReloaded's fix (his Uncharted port). */
+static const unsigned char run_grouping_102[]={
+    0x49,0x8d,0x4a,0x10,0x90,                     /* lea rcx, [r10+0x10]; nop (was mov rcx, [rsp-8]) */
+    0x4a,0x8d,0x1c,0x31,                          /* lea rbx, [rcx+r14] (as it was) */
+    0x4d,0x8d,0x7b,0xff,0x90,                     /* lea r15, [r11-1]; nop (was mov r15, [rsp-0x10]) */
+};
+static const unsigned char run_grouping_100[]={
+    0x49,0x8d,0x4a,0x10,0x90,                     /* lea rcx, [r10+0x10]; nop (was mov rcx, [rsp-8]) */
+    0x4a,0x8d,0x1c,0x31,                          /* lea rbx, [rcx+r14] (as it was) */
+    0x49,0x89,0xf0,                               /* mov r8, rsi */
+    0x4d,0x29,0xd8,                               /* sub r8, r11 */
+    0x49,0xff,0xc0,                               /* inc r8 (was mov rcx, [rsp-0x10]; lea r8, [rcx+rsi]) */
+};
+_Static_assert(sizeof(run_grouping_102)==14 && sizeof(run_grouping_100)==18,"patch sizes");
 /* The camera code, the pad code and the assertion are found by their instructions, so a build of the
  * game that has them works (version 1.00 and 1.02 are known; "build" below). RIP-relative
  * displacements and call targets are wildcards. Entries with one name are variants for the builds. */
@@ -910,6 +948,18 @@ static const RuntimeGuestCallback guest_callbacks[]={
     /* build 102: cmp byte [r15+0xe7dc],0; je; mov r12,[r15+0xe810] (the index call is inlined) */
     {"Job render context end", "41 80 bf dc e7 00 00 00 0f 84 ?? ?? ?? ?? 4d 8b a7 10 e8 00 00",
       14, 7, ndgi_end, NULL},
+    /* Constant tables, every game and build: push rbp; push r15; push r14 move to the thunk */
+    {"Constant tables written before the fill (red zone)",
+      "55 41 57 41 56 41 55 41 54 53 49 b9 00 24 00 0d 10 00 00 00 48 c7 07 00 00 00 00 45 31 f6",
+      0x0, 5, constant_table_pretouch, NULL},
+    /* Particle run grouping, build 102 */
+    {"Particle run grouping bounds from registers (red zone)",
+      "4c 8b 27 48 8b 4c 24 f8 4a 8d 1c 31 4c 8b 7c 24 f0 49 29 f7",
+      0x3, 14, NULL, run_grouping_102},
+    /* Particle run grouping, build 100 */
+    {"Particle run grouping bounds from registers (red zone)",
+      "4c 8b 27 48 8b 4c 24 f8 4a 8d 1c 31 48 8b 4c 24 f0 4c 8d 04 31 45 31 ed",
+      0x3, 18, NULL, run_grouping_100},
 
     /* U2 Chapter Select weapons (issue #16, Mevlock): PlayTask and TaskActivate by their first 40
      * bytes (EU 1.00, 1.02); the settings function is checked before it is called. */
