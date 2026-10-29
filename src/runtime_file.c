@@ -17,9 +17,28 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <io.h>
 /* 64-bit sizes and times; directories are never opened as CRT descriptors. */
 typedef struct _stat64 HostStat;
-#define host_stat(path,s) _stat64(path,s)
+/* The UCRT of Windows 11 24H2 and later stats a name without following it, so a file symbolic link
+ * reports its own size, 0. A game folder with update 1.02 or mods linked in (Developer Mode, run as
+ * administrator) then had empty archives: the games mounted nothing and stopped at files.json
+ * ("ASSERTION: root"). A file that is a reparse point is stat'ed through an open descriptor, which
+ * follows the link. BilalReloaded's fix (his Uncharted port, GPL v2). */
+static int host_stat(const char *path,HostStat *s) {
+    if (_stat64(path,s)) return -1;
+    const DWORD attributes=GetFileAttributesA(path);
+    if (attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_REPARSE_POINT) &&
+        !(attributes&FILE_ATTRIBUTE_DIRECTORY)) {
+        const int fd=_open(path,_O_RDONLY|_O_BINARY);
+        if (fd>=0) {
+            HostStat target;
+            if (!_fstat64(fd,&target)) *s=target;
+            _close(fd);
+        }
+    }
+    return 0;
+}
 #define host_fstat(fd,s) _fstat64(fd,s)
 #define host_lseek _lseeki64
 /* Every close here drops the descriptor's second handle for positioned reads (compat_win.c). */
