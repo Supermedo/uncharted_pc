@@ -98,6 +98,20 @@ inline bool Disabled(std::uint64_t bit) {
 /// Toggles in the second number of BB_TOGGLE_FILE ("mask mask2"; the first 64 bits are used).
 enum : std::uint64_t {
     TextureSetExact = 1, ///< memoized texture sets of exact images survive (un)registrations
+    // Issue #764 (U1 "Sanctuary?" with bodies on the ground, 60 Hz; PR #824): on by default
+    // (bit set: off).
+    /// A compute ring's fences (ReleaseMem, WriteData) wait for the host copies and raycaster
+    /// landings of compute rings only, not the graphics ring's (rings do not order each other on a
+    /// PS4). 46 -> 51 FPS.
+    AscSkipGfxWaits = 2,
+    /// The mesh raycaster's compute chain and the body skinning it reads are submitted on another
+    /// queue of the graphics family, so its results no longer wait behind the frame being rendered
+    /// (Scheduler::BeginChainDispatch; BB_ASYNC_CHAIN=0: no such queue). 52 -> 58 FPS.
+    AsyncChain = 4,
+    /// A compute ring drains the draw pipe only before the packets that wait on memory the guest
+    /// sees (WaitRegMem, MemSemaphore, Rewind); its ReleaseMem and WriteData run in order on the
+    /// draw recording thread like the graphics ring's (~33000 drains a second before). 56 -> 60 FPS.
+    AscLazyDrain = 8,
 };
 inline bool Disabled2(std::uint64_t bit) {
     return (__atomic_load_n(&runtime_disabled_optimizations2, __ATOMIC_RELAXED) & bit) != 0;
