@@ -987,7 +987,8 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
 }
 /* Reads through the backing view (no guest or GPU page protection applies); 0 when part of the
  * range has no backing. bbport (from BilalReloaded's Uncharted port, GPL v2): the readback guard
- * compares guest bytes on threads that must not fault on a tracked page. */
+ * compares guest bytes on threads that must not fault on a tracked page, and the buffer cache
+ * reads shadowed GPU data with shadow_mutex held (a fault there would take it again). */
 int runtime_memory_read_backing(uintptr_t address, void *data, uint64_t size) {
     read_lock();
     int ok=1;

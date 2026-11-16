@@ -142,6 +142,9 @@ bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
 bool MemoryManager::TryReadBacking(VAddr address, void* data, u64 size) {
     return runtime_memory_read_backing(address, data, size) != 0;
 }
+bool MemoryManager::TryReadBacking(const void* address, void* data, u64 size) {
+    return TryReadBacking(reinterpret_cast<VAddr>(address), data, size);
+}
 void AddressSpace::Protect(VAddr virtual_addr, u64 size, MemoryPermission perms) {
     BbStats::Timer timer{BbStats::t_protect};
     const u64 pages = (size + 4095) / 4096;

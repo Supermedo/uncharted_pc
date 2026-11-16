@@ -21,6 +21,9 @@ public:
     bool TryWriteBacking(void* address, const void* data, u64 size);
     /// bbport: reads guest memory through the backing view (page protection does not apply).
     bool TryReadBacking(VAddr address, void* data, u64 size);
+    /// The same for a pointer: no fault, so it is safe inside a lock the fault handler also
+    /// takes (shadow_mutex). False when part of the range has no backing.
+    bool TryReadBacking(const void* address, void* data, u64 size);
     /// CPU wrote guest memory outside page tracking (e.g. decoded video frames).
     void InvalidateMemory(VAddr address, u64 size);
     Vulkan::Rasterizer* GetRasterizer() const { return rasterizer; }
