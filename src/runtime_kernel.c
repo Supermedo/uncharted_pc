@@ -278,14 +278,19 @@ static ABI int32_t thread_once(int32_t *once,void (ABI *routine)(void)) {
 static ABI int32_t posix_once(int32_t *once,void (ABI *routine)(void)) { return thread_once(once,routine) ? 22 : 0; }
 #define KEYS 256
 typedef void (ABI *KeyDestructor)(void *);
-static struct { int used; KeyDestructor destructor; } keys[KEYS];
+/* A key's slot has a generation, bumped at each create: a thread's value counts only for the generation it was set
+ * in. POSIX (and libthr) give a new key NULL in every thread; a slot used again after a delete returned the deleted
+ * key's old value (an object it may have freed) in every thread that had set it (review 2026-11-27 hle_core A3). */
+static struct { int used; uint32_t generation; KeyDestructor destructor; } keys[KEYS];
 static pthread_mutex_t key_lock=PTHREAD_MUTEX_INITIALIZER;
-static _Thread_local void *key_values[KEYS];
+static _Thread_local struct { void *value; uint32_t generation; } key_values[KEYS];
+static uint32_t key_generation(uint32_t key) { return __atomic_load_n(&keys[key].generation,__ATOMIC_ACQUIRE); }
 static ABI int32_t key_create(uint32_t *key,KeyDestructor destructor) {
     if (!key) return ERR(22);
     pthread_mutex_lock(&key_lock);
     for (uint32_t i=1;i<KEYS;++i) if (!keys[i].used) {
         keys[i].used=1; keys[i].destructor=destructor;
+        __atomic_store_n(&keys[i].generation,keys[i].generation+1,__ATOMIC_RELEASE);
         pthread_mutex_unlock(&key_lock);
         *key=i; return 0;
     }
@@ -302,16 +307,19 @@ static ABI int32_t key_delete(uint32_t key) {
 }
 static ABI int32_t key_set(uint32_t key,void *value) {
     if (!key || key>=KEYS || !keys[key].used) return ERR(22);
-    key_values[key]=value; return 0;
+    key_values[key].value=value; key_values[key].generation=key_generation(key); return 0;
 }
-static ABI void *key_get(uint32_t key) { return key && key<KEYS ? key_values[key] : NULL; }
+static ABI void *key_get(uint32_t key) {
+    if (!key || key>=KEYS || key_values[key].generation!=key_generation(key)) return NULL;
+    return key_values[key].value;
+}
 void runtime_thread_keys_cleanup(void) {
     for (int round=0;round<4;++round) {
         int any=0;
         for (uint32_t i=1;i<KEYS;++i) {
-            void *value=key_values[i];
+            void *value=key_get(i);
             if (!value || !keys[i].used || !keys[i].destructor) continue;
-            key_values[i]=NULL; any=1;
+            key_values[i].value=NULL; any=1;
             keys[i].destructor(value);
         }
         if (!any) break;
