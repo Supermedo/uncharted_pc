@@ -515,6 +515,10 @@ static void run_job(Context *ctx, uint32_t id, Job *job) {
            Uncharted decodes each sound effect to its end in one go and dropped every effect
            whose last job reported partial input (engine noise, gunfire, menu clicks). */
         if (gapless_end(in) && frames) break;
+        /* All the input used, after whole superframes: done, as the MP3 loop above and shadPS4's Ajm leave it (the
+           next superframe's bytes are not partial input; music jobs reported RESULT_PARTIAL_INPUT nearly every time:
+           review 2026-11-27b audio M2). */
+        if (!in_size && frames) break;
         if ((in->codec_flags & 1) && in_size>=4 && !memcmp(input,"RIFF",4)) { parse_riff(in,&input,&in_size); in->total_samples=0; }
         if (!in->initialized) { flags_result|=RESULT_NOT_INITIALIZED; break; }
         /* A full output after decoded frames ends the job normally (as on the PS4, and in
