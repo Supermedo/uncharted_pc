@@ -39,6 +39,7 @@
 #include <thread>
 #include <vector>
 #include <vk_mem_alloc.h>
+#include "video_core/renderer_vulkan/vk_vram.h"
 #ifdef MemoryBarrier
 #undef MemoryBarrier // bbport: winnt.h macro (through fmt), clashes with vk::MemoryBarrier
 #endif
@@ -281,6 +282,37 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
 
     VkResult result = vmaCreateImage(instance.GetAllocator(), &unsafe_image_info, &alloc_info,
                                      &unsafe_image, &frame->allocation, nullptr);
+    if (result != VK_SUCCESS && !Vram::Legacy()) [[unlikely]] {
+        // bbport (review 2026-11-27b window C3): over the budget (a card near it, a frame made again at another size:
+        // a menu <-> gameplay switch on a wide screen) the game ended here. As the texture cache's images
+        // (image.cpp): the collector is asked to be aggressive at the next submission, and the frame is made over the
+        // budget (the driver pages other memory out), then in system memory (slow until the next size change).
+        Vram::failed_allocs.fetch_add(1, std::memory_order_relaxed);
+        Vram::urgent.store(true, std::memory_order_relaxed);
+        VmaAllocationCreateInfo relaxed = alloc_info;
+        relaxed.flags &= ~VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+        result = vmaCreateImage(instance.GetAllocator(), &unsafe_image_info, &relaxed, &unsafe_image,
+                                &frame->allocation, nullptr);
+        const char* outcome = "made over the budget";
+        if (result != VK_SUCCESS) {
+            relaxed.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+            result = vmaCreateImage(instance.GetAllocator(), &unsafe_image_info, &relaxed, &unsafe_image,
+                                    &frame->allocation, nullptr);
+            outcome = "made in system memory (slow until the frame is made again)";
+            if (result == VK_SUCCESS) {
+                Vram::host_fallbacks.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (result == VK_SUCCESS) {
+            Vram::recovered_allocs.fetch_add(1, std::memory_order_relaxed);
+        }
+        static std::atomic<u32> reported{0};
+        if (reported.fetch_add(1, std::memory_order_relaxed) < 8 || result != VK_SUCCESS) {
+            std::printf("Presenter: a %ux%u frame found no video memory within the budget; %s\n", width, height,
+                        result == VK_SUCCESS ? outcome : "not made");
+            std::fflush(stdout);
+        }
+    }
     if (result != VK_SUCCESS) [[unlikely]] {
         LOG_CRITICAL(Render_Vulkan, "Failed allocating texture with error {}",
                      vk::to_string(vk::Result{result}));
