@@ -4,7 +4,7 @@
 
 Chooses the game folder, which of the three games to start, the display and console options,
 and runs run.py with them as environment variables. Launcher options live in
-%APPDATA%/uncharted-launcher/settings.json.
+%APPDATA%/uncharted-launcher/settings.json (under RecompLauncher: RECOMPLAUNCHER_DATA/settings.json).
 
 Frozen with PyInstaller the same Uncharted.exe also runs the game without the window
 (`--play`), run.py (`--run`) and the preparation scripts (`--script`), so a packaged port
@@ -34,8 +34,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import trophies  # noqa: E402  (scripts/trophies.py: the games' trophy lists)
 import uncharted_i18n
 
+# Under RecompLauncher (RECOMPLAUNCHER_DATA) settings, saves, logs and caches all go in its data folder;
+# BB_DATA_DIR still wins for the generated files and saves, and run.py gets the same folder.
+LAUNCHER_DATA = os.environ.get('RECOMPLAUNCHER_DATA')
+if LAUNCHER_DATA:
+    os.environ.setdefault('BB_DATA_DIR', LAUNCHER_DATA)
 DATA_DIR = Path(os.environ.get('BB_DATA_DIR', PORT_DIR))
-CONFIG_DIR = Path(os.environ.get('APPDATA', Path.home())) / 'uncharted-launcher'
+CONFIG_DIR = Path(LAUNCHER_DATA) if LAUNCHER_DATA else Path(os.environ.get('APPDATA', Path.home())) / 'uncharted-launcher'
 CONFIG_FILE = CONFIG_DIR / 'settings.json'
 NAME = 'Uncharted'
 AUTHOR = 'SuperMedo'
@@ -44,6 +49,8 @@ VERSION = '0.3.16'
 RELEASES_API = 'https://api.github.com/repos/Supermedo/uncharted_pc/releases/latest'
 RELEASES_PAGE = 'https://github.com/Supermedo/uncharted_pc/releases/latest'
 UPDATE_DIR = Path(tempfile.gettempdir()) / 'uncharted-update'
+# RecompLauncher installs and updates the port itself: no update check, button or prompt under it.
+MANAGED = os.environ.get('RECOMPLAUNCHER') == '1'
 # Never copied over an installation by an update (the package does not hold them either).
 USER_FILES = ('user', 'out', 'art', 'bbport.ini', 'input.ini', 'last_run.log')
 MAX_LOG_LINES = 6000
@@ -609,7 +616,7 @@ class Launcher:
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after(100, self.drain_output)
         root.after(150, self.detect_controller)
-        if self.app.get('check_updates', True):
+        if self.app.get('check_updates', True) and not MANAGED:
             threading.Thread(target=self.check_update, daemon=True).start()
 
     def px(self, size):
@@ -1830,6 +1837,9 @@ class Launcher:
         self.pill(holder, _('Open the saves folder'),
                   lambda: self.open_path(self.var('user_dir').get(), 'user_dir')).pack(side='left', padx=(8, 0))
         self.section(f, _('Updates'))
+        if MANAGED:
+            self.note(f, _('RecompLauncher keeps Uncharted up to date.'), top=4)
+            return
         self.check(f, 'check_updates', _('Look for a new version when the launcher starts'))
         card = self.target(f)
         holder = self.tk.Frame(card, bg=CARD)
@@ -2617,6 +2627,24 @@ def play_without_window(settings):
         return process.wait()
 
 
+def option_value(args, name):
+    """The word after `name` on the command line, or None."""
+    if name not in args or args.index(name) + 1 >= len(args):
+        return None
+    return args[args.index(name) + 1]
+
+
+def apply_play_options(settings, args):
+    """--play --game <folder> [--start u1|u2|u3]: for front ends that pass the game in (RecompLauncher,
+    scripts, Steam shortcuts). The folder replaces the saved game folders for this run only; nothing is saved."""
+    folder = option_value(args, '--game')
+    if folder:
+        settings.update(game_dir=folder, **{f'game_dir_{key}': '' for key, _t, _s, _e in GAMES})
+    start = option_value(args, '--start')
+    if start in [key for key, _t, _s, _e in GAMES]:
+        settings['start'] = start
+
+
 def main():
     args = sys.argv[1:]
     if args and args[0] in ('--run', '--script'):
@@ -2626,6 +2654,8 @@ def main():
     if FROZEN and UPDATE_DIR not in PORT_DIR.parents:
         shutil.rmtree(UPDATE_DIR, ignore_errors=True)  # what a finished update left behind
     settings = {**APP_DEFAULTS, **load_json(CONFIG_FILE, {})}
+    if '--play' in args:
+        apply_play_options(settings, args)
     if '--play' in args and game_available(settings, settings['start']):
         sys.exit(play_without_window(settings))
     try:
