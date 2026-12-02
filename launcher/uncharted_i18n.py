@@ -57,6 +57,7 @@ TRANSLATIONS = {
         'Open the saves folder': 'Abrir carpeta de partidas',
         'Look for a new version when the launcher starts': 'Buscar actualizaciones al abrir el launcher',
         'Check for updates': 'Buscar actualizaciones', 'Releases page': 'Página de versiones',
+        'RecompLauncher keeps Uncharted up to date.': 'RecompLauncher mantiene Uncharted actualizado.',
         'Browse…': 'Examinar…', 'Open': 'Abrir', 'Add to Steam': 'Añadir a Steam',
         'Desktop shortcut': 'Acceso directo en el escritorio', 'Copy': 'Copiar',
         'Choose the game folder (the one with eboot.bin) on the Game page.':
@@ -171,6 +172,7 @@ TRANSLATIONS = {
         'Open the saves folder': 'Abrir pasta de jogos salvos',
         'Look for a new version when the launcher starts': 'Procurar atualizações ao abrir o launcher',
         'Check for updates': 'Procurar atualizações', 'Releases page': 'Página de versões',
+        'RecompLauncher keeps Uncharted up to date.': 'O RecompLauncher mantém o Uncharted atualizado.',
         'Browse…': 'Procurar…', 'Open': 'Abrir', 'Add to Steam': 'Adicionar à Steam',
         'Desktop shortcut': 'Atalho na área de trabalho', 'Copy': 'Copiar',
         'Choose the game folder (the one with eboot.bin) on the Game page.':
@@ -285,6 +287,7 @@ TRANSLATIONS = {
         'Open the saves folder': 'Ouvrir le dossier des sauvegardes',
         'Look for a new version when the launcher starts': 'Rechercher les mises à jour au démarrage du launcher',
         'Check for updates': 'Rechercher les mises à jour', 'Releases page': 'Page des versions',
+        'RecompLauncher keeps Uncharted up to date.': 'RecompLauncher tient Uncharted à jour.',
         'Browse…': 'Parcourir…', 'Open': 'Ouvrir', 'Add to Steam': 'Ajouter à Steam',
         'Desktop shortcut': 'Raccourci sur le bureau', 'Copy': 'Copier',
         'Choose the game folder (the one with eboot.bin) on the Game page.':
