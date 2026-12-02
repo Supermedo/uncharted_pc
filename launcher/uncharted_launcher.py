@@ -4,7 +4,7 @@
 
 Chooses the game folder, which of the three games to start, the display and console options,
 and runs run.py with them as environment variables. Launcher options live in
-%APPDATA%/uncharted-launcher/settings.json.
+%APPDATA%/uncharted-launcher/settings.json (under RecompLauncher: RECOMPLAUNCHER_DATA/settings.json).
 
 Frozen with PyInstaller the same Uncharted.exe also runs the game without the window
 (`--play`), run.py (`--run`) and the preparation scripts (`--script`), so a packaged port
@@ -34,8 +34,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import trophies  # noqa: E402  (scripts/trophies.py: the games' trophy lists)
 import uncharted_i18n
 
+# Under RecompLauncher (RECOMPLAUNCHER_DATA) settings, saves, logs and caches all go in its data folder;
+# BB_DATA_DIR still wins for the generated files and saves, and run.py gets the same folder.
+LAUNCHER_DATA = os.environ.get('RECOMPLAUNCHER_DATA')
+if LAUNCHER_DATA:
+    os.environ.setdefault('BB_DATA_DIR', LAUNCHER_DATA)
 DATA_DIR = Path(os.environ.get('BB_DATA_DIR', PORT_DIR))
-CONFIG_DIR = Path(os.environ.get('APPDATA', Path.home())) / 'uncharted-launcher'
+CONFIG_DIR = Path(LAUNCHER_DATA) if LAUNCHER_DATA else Path(os.environ.get('APPDATA', Path.home())) / 'uncharted-launcher'
 CONFIG_FILE = CONFIG_DIR / 'settings.json'
 NAME = 'Uncharted'
 AUTHOR = 'SuperMedo'
