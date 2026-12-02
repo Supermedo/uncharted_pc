@@ -49,6 +49,8 @@ VERSION = '0.3.14'
 RELEASES_API = 'https://api.github.com/repos/Supermedo/uncharted_pc/releases/latest'
 RELEASES_PAGE = 'https://github.com/Supermedo/uncharted_pc/releases/latest'
 UPDATE_DIR = Path(tempfile.gettempdir()) / 'uncharted-update'
+# RecompLauncher installs and updates the port itself: no update check, button or prompt under it.
+MANAGED = os.environ.get('RECOMPLAUNCHER') == '1'
 # Never copied over an installation by an update (the package does not hold them either).
 USER_FILES = ('user', 'out', 'art', 'bbport.ini', 'input.ini', 'last_run.log')
 MAX_LOG_LINES = 6000
@@ -612,7 +614,7 @@ class Launcher:
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after(100, self.drain_output)
         root.after(150, self.detect_controller)
-        if self.app.get('check_updates', True):
+        if self.app.get('check_updates', True) and not MANAGED:
             threading.Thread(target=self.check_update, daemon=True).start()
 
     def px(self, size):
@@ -1829,6 +1831,9 @@ class Launcher:
         self.pill(holder, _('Open the saves folder'),
                   lambda: self.open_path(self.var('user_dir').get(), 'user_dir')).pack(side='left', padx=(8, 0))
         self.section(f, _('Updates'))
+        if MANAGED:
+            self.note(f, _('RecompLauncher keeps Uncharted up to date.'), top=4)
+            return
         self.check(f, 'check_updates', _('Look for a new version when the launcher starts'))
         card = self.target(f)
         holder = self.tk.Frame(card, bg=CARD)
