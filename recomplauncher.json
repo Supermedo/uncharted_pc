@@ -3,14 +3,17 @@
   "format": 1,
   "name": "Uncharted: The Nathan Drake Collection",
   "repo": "Supermedo/uncharted_pc",
-  "game": {
-    "kind": "folder",
-    "label": "Your decrypted dump of Uncharted: The Nathan Drake Collection (CUSA02343, CUSA02320, ...): the folder with eboot.bin, big2-ps4_Shipping.elf, big3-ps4_Shipping.elf and sce_sys.",
-    "check": { "file": "eboot.bin" }
-  },
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your decrypted dump of Uncharted: The Nathan Drake Collection (CUSA02343, CUSA02320, ...): the folder with eboot.bin, big2-ps4_Shipping.elf, big3-ps4_Shipping.elf and sce_sys.",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "eboot.bin" }
+    }
+  ],
   "start": {
     "program": ["Uncharted.exe"],
-    "args": ["--play", "--game", "{game}"]
+    "args": ["--play", "--game", "{input:game}"]
   },
   "games": [
     { "id": "u1", "name": "Uncharted: Drake's Fortune", "args": ["--start", "u1"] },
@@ -21,13 +24,13 @@
     {
       "id": "main",
       "format": "json",
-      "file": [{ "path": "{config}/uncharted-launcher/settings.json" }]
+      "file": [{ "path": "{data}/settings.json" }]
     }
   ],
-  "saves": ["{install}/user/savedata"],
+  "saves": ["{data}/user/savedata"],
   "folders": {
-    "saves": [{ "path": "{install}/user/savedata" }],
-    "logs": [{ "path": "{install}/user" }]
+    "saves": [{ "path": "{data}/user/savedata" }],
+    "logs": [{ "path": "{data}/user" }]
   },
   "settings": [
     {
