@@ -299,8 +299,11 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
                   vk::to_string(src->info.pixel_format), vk::to_string(dst->info.pixel_format));
     }
 
-    const u32 base_width = src->info.size.width;
-    const u32 base_height = src->info.size.height;
+    // bbport: the extents fit both images (alienation-pc c31eada, GPL-2.0, by saulo benigno): a copy is not bounded by
+    // the robustness features, and a source larger than the destination wrote past its end on the GPU (a device-lost
+    // risk on NVIDIA). The width and height came from the source alone, a 3D copy's depth from the destination.
+    const u32 base_width = std::min(src->info.size.width, dst->info.size.width);
+    const u32 base_height = std::min(src->info.size.height, dst->info.size.height);
     const u32 base_depth =
         dst->info.type == AmdGpu::ImageType::Color3D ? dst->info.size.depth : src->info.size.depth;
 
@@ -341,10 +344,12 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
         if (is_same_type) {
             // 2D->2D OR 3D->3D
             if (src_is_3d) {
-                // 3D images must use layerCount=1
+                // 3D images must use layerCount=1; the depth fits both volumes (alienation-pc c31eada)
+                const u32 depth = std::min(std::max(src->info.size.depth >> mip, 1u),
+                                           std::max(dst->info.size.depth >> mip, 1u));
                 region.srcSubresource.layerCount = 1;
                 region.dstSubresource.layerCount = 1;
-                region.extent = vk::Extent3D(mip_w, mip_h, mip_d);
+                region.extent = vk::Extent3D(mip_w, mip_h, depth);
             } else {
                 // Array images
                 const u32 copy_layers = std::min(src_layers, dst_layers);
