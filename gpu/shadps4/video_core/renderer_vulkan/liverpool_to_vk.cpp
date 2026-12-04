@@ -825,6 +825,49 @@ vk::Format SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat nu
     return vk::Format::eR8G8B8A8Unorm;
 }
 
+// bbport (psport ba77c4b): stride 0 makes every vertex read one element, zeros where the V# has no memory and the null
+// buffer is bound.
+static vk::Format NoDataVertexInputFormat(AmdGpu::NumberFormat num_format) {
+    vk::Format format;
+    switch (AmdGpu::GetNumberClass(num_format)) {
+    case AmdGpu::NumberClass::Uint:
+        format = vk::Format::eR32G32B32A32Uint;
+        break;
+    case AmdGpu::NumberClass::Sint:
+        format = vk::Format::eR32G32B32A32Sint;
+        break;
+    default:
+        format = vk::Format::eR32G32B32A32Sfloat;
+        break;
+    }
+    static std::atomic<u32> said{0};
+    const u32 n = said.fetch_add(1, std::memory_order_relaxed);
+    if (n < 4 || (n & (n + 1)) == 0) {
+        std::printf("Vertex inputs: an attribute with the invalid data format bound as %s, stride 0 (%u so far)\n",
+                    vk::to_string(format).c_str(), n + 1);
+        std::fflush(stdout);
+    }
+    return format;
+}
+
+vk::Format VertexInputFormat(const AmdGpu::Buffer& buffer) {
+    if (buffer.GetDataFmt() == AmdGpu::DataFormat::FormatInvalid) {
+        return NoDataVertexInputFormat(buffer.GetNumberFmt());
+    }
+    return SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
+}
+
+vk::Format TryVertexInputFormat(const AmdGpu::Buffer& buffer) {
+    if (buffer.GetDataFmt() == AmdGpu::DataFormat::FormatInvalid) {
+        return NoDataVertexInputFormat(buffer.GetNumberFmt());
+    }
+    return TrySurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
+}
+
+u32 VertexInputStride(const AmdGpu::Buffer& buffer) {
+    return buffer.GetDataFmt() == AmdGpu::DataFormat::FormatInvalid ? 0u : buffer.GetStride();
+}
+
 static constexpr DepthFormatInfo CreateDepthFormatInfo(
     const DepthBuffer::ZFormat z_format, const DepthBuffer::StencilFormat stencil_format,
     const vk::Format vk_format) {

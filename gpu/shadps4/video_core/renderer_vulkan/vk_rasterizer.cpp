@@ -3141,7 +3141,7 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
             host_offsets.push_back(0);
         }
         host_sizes.push_back(buffer.GetSize());
-        host_strides.push_back(buffer.GetStride());
+        host_strides.push_back(LiverpoolToVK::VertexInputStride(buffer));
     }
 
     v.num_buffers = static_cast<u32>(guest_buffers.size());
