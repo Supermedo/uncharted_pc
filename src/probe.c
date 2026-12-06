@@ -927,6 +927,44 @@ static void install_game_callbacks(Segment *segments, uint64_t ns, uint64_t imag
     }
     if (!any) printf("Callbacks: none of the known camera and pad code was found (unknown build?)\n");
 }
+/* Naughty Dog's string interner (corelib/memory) hashes a string and copies it into a 3 MiB
+ * arena. A garbage pointer can make strlen return millions of bytes: FUN_00450890 then asks
+ * FUN_004536e0 for that much, gets OOM, and PostAllocate asserts (read ffffffffffffffff).
+ * Hook the five whole instructions after strlen in the U1 1.02 build (found by pattern):
+ *     test eax,eax ; je skip ; inc eax
+ * and clamp implausible lengths (>1 MiB) to zero *before* the inc, so the game takes its own
+ * zero-length path. No allocation, no assert; the hash (return value) is unchanged. */
+static int32_t patch_rel32(uintptr_t from, uintptr_t to) {
+    return (int32_t)((int64_t)(uintptr_t)to-(int64_t)(uintptr_t)from);
+}
+static void patch_intern_string_length(Segment *segments, uint64_t ns) {
+    static const char pattern[] =
+        "4c 89 f7 e8 ?? ?? ?? ?? 85 c0 74 ?? ff c0 48 8d 3d ?? ?? ?? ??";
+    uint64_t found=0;
+    size_t length=0;
+    if (find_pattern(segments,ns,pattern,&found,&length)!=1) return;
+    uint64_t site=found+8; /* the `test eax,eax` immediately after strlen */
+    unsigned char *f=image+site;
+    int8_t rel;
+    memcpy(&rel,f+3,1);
+    uintptr_t skip_target=(uintptr_t)(f+4+rel); /* the game's existing no-copy branch */
+    uintptr_t back=(uintptr_t)(f+6);            /* after `inc eax` */
+    unsigned char *t=near_image_memory(128);
+    if (!t) return;
+    /* test; je Lskip; cmp eax,1MiB; ja Lclamp; inc eax; jmp back;
+     * Lclamp: xor eax,eax; jmp Lskip; Lskip: jmp skip_target */
+    t[0]=0x85; t[1]=0xc0;
+    t[2]=0x0f; t[3]=0x84; int32_t d=patch_rel32((uintptr_t)(t+8),(uintptr_t)(t+33)); memcpy(t+4,&d,4);
+    t[8]=0x3d; uint32_t max=0x00100000u; memcpy(t+9,&max,4);
+    t[13]=0x0f; t[14]=0x87; d=patch_rel32((uintptr_t)(t+19),(uintptr_t)(t+26)); memcpy(t+15,&d,4);
+    t[19]=0xff; t[20]=0xc0;
+    t[21]=0xe9; d=patch_rel32((uintptr_t)(t+26),back); memcpy(t+22,&d,4);
+    t[26]=0x31; t[27]=0xc0;
+    t[28]=0xe9; d=patch_rel32((uintptr_t)(t+33),(uintptr_t)(t+33)); memcpy(t+29,&d,4);
+    t[33]=0xe9; d=patch_rel32((uintptr_t)(t+38),skip_target); memcpy(t+34,&d,4);
+    f[0]=0xe9; d=patch_rel32((uintptr_t)(f+5),(uintptr_t)t); memcpy(f+1,&d,4);
+    printf("Callbacks: U1 string intern length clamp at %#" PRIx64 "\n",site);
+}
 /* Naughty Dog's FrameBegin (ndlib/render/fg-draw-mgr.cpp) asserts that the frame it recycles,
  * three back, has its GPU end-of-pipe tick (set by the game's EOP interrupt handler). It never
  * waits: on PS4 the GPU always keeps up. Here the GPU side can fall behind (shaders building on a
@@ -1721,6 +1759,7 @@ int main(int argc, char **argv) {
         uint64_t image_end=0;
         for (uint64_t s=0;s<ns;++s) if (segments[s].address+segments[s].size>image_end) image_end=segments[s].address+segments[s].size;
         install_game_callbacks(segments, ns, image_end);
+        patch_intern_string_length(segments, ns);
         patch_eop_tick_wait(image_end);
         patch_job_sleep(image_end);
         patch_job_lock_wait(image_end);
