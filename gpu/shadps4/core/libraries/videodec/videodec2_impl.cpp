@@ -335,6 +335,12 @@ void GameResolution(s32& width, s32& height) {
 AVFrame* VdecDecoder::FitToDisplay(AVFrame* frame) {
     s32 target_w = 0, target_h = 0;
     GameResolution(target_w, target_h);
+    // BB_MOVIE_GPU_SCALE: keep the decoded 1920x1080 frame; the GPU compose shader samples it
+    // across the display-sized output (its 1/1920, 1/1088 constants stay unpatched). This avoids
+    // a per-frame CPU swscale to BB_GAME_RES, which cost ~100 ms at 3200x1800.
+    if (const char *gpu = std::getenv("BB_MOVIE_GPU_SCALE"); gpu && gpu[0] == '1') {
+        return frame;
+    }
     if (!target_w || !frame || frame->format != AV_PIX_FMT_NV12 ||
         (frame->width == target_w && frame->height == target_h)) {
         return frame;

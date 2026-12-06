@@ -46,6 +46,11 @@ static void PatchMotionAddresses(std::vector<u32>& code) {
 // canvas (videodec2_impl.cpp) the constants become 1 / W and 1 / H. The shader is found by those
 // four floats, so every game and version is covered.
 static bool PatchMovieScale(std::vector<u32>& code) {
+    // BB_MOVIE_GPU_SCALE: leave 1/1920, 1/1088 alone so the GPU compose shader upscales the
+    // native decoded frame to the display-sized output (videodec2_impl.cpp skips the CPU fit).
+    if (const char *gpu = std::getenv("BB_MOVIE_GPU_SCALE"); gpu && gpu[0] == '1') {
+        return false;
+    }
     static const std::pair<u32, u32> size = [] {
         unsigned w = 0, h = 0;
         const char* res = std::getenv("BB_GAME_RES");
