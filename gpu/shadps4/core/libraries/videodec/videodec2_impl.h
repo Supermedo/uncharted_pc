@@ -39,6 +39,10 @@ private:
     AVCodecContext* m_codec_context = nullptr;
     SwsContext* m_sws_context = nullptr;
     SwsContext* m_fit_context = nullptr;
+    /// Reused letterbox canvas for BB_GAME_RES movies (see FitToDisplay).
+    AVFrame* m_fit_canvas = nullptr;
+    s32 m_fit_src_w = 0, m_fit_src_h = 0;
+    bool m_fit_embed = false;
 };
 
 } // namespace Libraries::Videodec2

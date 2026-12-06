@@ -65,8 +65,16 @@ static bool PatchMovieScale(std::vector<u32>& code) {
     };
     const u32 from[4] = {bits(1.0f / 1920.0f), bits(0.5f / 1920.0f), bits(1.0f / 1088.0f),
                          bits(0.5f / 1088.0f)};
-    const u32 to[4] = {bits(1.0f / float(size.first)), bits(0.5f / float(size.first)),
-                       bits(1.0f / float(size.second)), bits(0.5f / float(size.second))};
+    // BB_MOVIE_GPU_SCALE: the decoder embeds the native 1920x1080 frame in the top-left of the
+    // W x H canvas (16:9 only). Map output x to texture x * 1920/W, i.e. UV = (x+0.5)*1920/W^2;
+    // the GPU samples/upscales the embedded frame instead of the CPU swscaling it.
+    const char *gpu = std::getenv("BB_MOVIE_GPU_SCALE");
+    const bool embed = gpu && gpu[0] == '1' && size.first * 9 == size.second * 16;
+    const float kw = embed ? 1920.0f / (float(size.first) * float(size.first))
+                           : 1.0f / float(size.first);
+    const float kh = embed ? 1080.0f / (float(size.second) * float(size.second))
+                           : 1.0f / float(size.second);
+    const u32 to[4] = {bits(kw), bits(0.5f * kw), bits(kh), bits(0.5f * kh)};
     size_t found[4] = {~size_t{0}, ~size_t{0}, ~size_t{0}, ~size_t{0}};
     constexpr u32 OpConstant = 43;
     for (size_t at = 5; at < code.size();) {

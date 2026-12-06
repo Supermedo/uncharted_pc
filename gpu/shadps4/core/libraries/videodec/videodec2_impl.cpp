@@ -49,6 +49,7 @@ VdecDecoder::~VdecDecoder() {
     avcodec_free_context(&m_codec_context);
     sws_freeContext(m_sws_context);
     sws_freeContext(m_fit_context);
+    av_frame_free(&m_fit_canvas);
 }
 
 s32 VdecDecoder::Decode(const OrbisVideodec2InputData& input_data,
@@ -339,40 +340,84 @@ AVFrame* VdecDecoder::FitToDisplay(AVFrame* frame) {
         (frame->width == target_w && frame->height == target_h)) {
         return frame;
     }
-    AVFrame* canvas = av_frame_alloc();
-    canvas->format = AV_PIX_FMT_NV12;
-    canvas->width = target_w;
-    canvas->height = target_h;
-    canvas->pts = frame->pts;
-    canvas->pkt_dts = frame->pkt_dts < 0 ? 0 : frame->pkt_dts;
-    canvas->opaque = frame->opaque;
-    if (av_frame_get_buffer(canvas, 0) < 0) {
-        av_frame_free(&canvas);
+    // BB_MOVIE_GPU_SCALE: embed the native 1920x1080 frame at the top-left of the (16:9)
+    // display-sized canvas instead of swscaling it on the CPU. The game still sees the same
+    // W x H NV12 buffer, pitch and crop data; vk_shader_util.cpp retargets the compose shader's
+    // UV constants (1920/W^2, 1080/H^2) so the GPU does the upscale when sampling it.
+    const char *gpu = std::getenv("BB_MOVIE_GPU_SCALE");
+    const bool embed = gpu && gpu[0] == '1' && frame->width == 1920 && frame->height == 1080 &&
+                       target_w * 9 == target_h * 16;
+    // 1ceb225 introduced this fit for BB_GAME_RES, but allocated, zeroed and scaled a fresh
+    // 5-9 MB NV12 canvas for every movie frame. On a 1080p-decoded cutscene at 2560x1440 that
+    // cost ~80 ms per frame on the CPU (GPU idle, 12-14 FPS cutscenes, issue #719). Keep one
+    // canvas per (target/source) size instead and hand out a cheap reference to it.
+    if (!m_fit_canvas || m_fit_canvas->width != target_w || m_fit_canvas->height != target_h ||
+        m_fit_src_w != frame->width || m_fit_src_h != frame->height || m_fit_embed != embed) {
+        av_frame_free(&m_fit_canvas);
+        m_fit_canvas = av_frame_alloc();
+        if (!m_fit_canvas) {
+            return frame;
+        }
+        m_fit_canvas->format = AV_PIX_FMT_NV12;
+        m_fit_canvas->width = target_w;
+        m_fit_canvas->height = target_h;
+        if (av_frame_get_buffer(m_fit_canvas, 0) < 0) {
+            av_frame_free(&m_fit_canvas);
+            return frame;
+        }
+        for (s32 y = 0; y < target_h; ++y) {
+            std::memset(m_fit_canvas->data[0] + y * m_fit_canvas->linesize[0], 16, target_w);
+        }
+        for (s32 y = 0; y < target_h / 2; ++y) {
+            std::memset(m_fit_canvas->data[1] + y * m_fit_canvas->linesize[1], 128, target_w);
+        }
+        m_fit_src_w = frame->width;
+        m_fit_src_h = frame->height;
+        m_fit_embed = embed;
+        m_fit_context = nullptr;
+    }
+
+    AVFrame* out = av_frame_alloc();
+    if (!out || av_frame_ref(out, m_fit_canvas) < 0) {
+        av_frame_free(&out);
         return frame;
     }
-    for (s32 y = 0; y < target_h; ++y) {
-        std::memset(canvas->data[0] + y * canvas->linesize[0], 16, target_w);
-    }
-    for (s32 y = 0; y < target_h / 2; ++y) {
-        std::memset(canvas->data[1] + y * canvas->linesize[1], 128, target_w);
-    }
-    // Fit inside the canvas keeping the movie's shape (even sizes: 4:2:0).
-    const double scale = std::min(static_cast<double>(target_w) / frame->width,
-                                  static_cast<double>(target_h) / frame->height);
-    s32 fit_w = std::min(target_w, static_cast<s32>(frame->width * scale + 0.5) & ~1);
-    s32 fit_h = std::min(target_h, static_cast<s32>(frame->height * scale + 0.5) & ~1);
-    const s32 x0 = ((target_w - fit_w) / 2) & ~1, y0 = ((target_h - fit_h) / 2) & ~1;
-    m_fit_context = sws_getCachedContext(m_fit_context, frame->width, frame->height, AV_PIX_FMT_NV12,
-                                         fit_w, fit_h, AV_PIX_FMT_NV12, SWS_BICUBIC, nullptr,
-                                         nullptr, nullptr);
-    if (m_fit_context) {
-        u8* dst[4] = {canvas->data[0] + y0 * canvas->linesize[0] + x0,
-                      canvas->data[1] + (y0 / 2) * canvas->linesize[1] + x0, nullptr, nullptr};
-        const int dst_stride[4] = {canvas->linesize[0], canvas->linesize[1], 0, 0};
+    out->pts = frame->pts;
+    out->pkt_dts = frame->pkt_dts < 0 ? 0 : frame->pkt_dts;
+    out->opaque = frame->opaque;
+
+    if (embed) {
+        // The bars were filled once when the canvas was allocated. A 16:9 native frame fills it
+        // exactly after the shader's retargeted UVs, so only row copies are needed here.
+        for (s32 y = 0; y < 1080; ++y) {
+            std::memcpy(out->data[0] + y * out->linesize[0],
+                        frame->data[0] + y * frame->linesize[0], 1920);
+        }
+        for (s32 y = 0; y < 540; ++y) {
+            std::memcpy(out->data[1] + y * out->linesize[1],
+                        frame->data[1] + y * frame->linesize[1], 1920); /* 960 U + 960 V */
+        }
+    } else {
+        // Fit inside the canvas keeping the movie's shape (even sizes: 4:2:0).
+        const double scale = std::min(static_cast<double>(target_w) / frame->width,
+                                      static_cast<double>(target_h) / frame->height);
+        s32 fit_w = std::min(target_w, static_cast<s32>(frame->width * scale + 0.5) & ~1);
+        s32 fit_h = std::min(target_h, static_cast<s32>(frame->height * scale + 0.5) & ~1);
+        const s32 x0 = ((target_w - fit_w) / 2) & ~1, y0 = ((target_h - fit_h) / 2) & ~1;
+        m_fit_context = sws_getCachedContext(m_fit_context, frame->width, frame->height,
+                                             AV_PIX_FMT_NV12, fit_w, fit_h, AV_PIX_FMT_NV12,
+                                             SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+        if (!m_fit_context) {
+            av_frame_free(&out);
+            return frame;
+        }
+        u8* dst[4] = {out->data[0] + y0 * out->linesize[0] + x0,
+                      out->data[1] + (y0 / 2) * out->linesize[1] + x0, nullptr, nullptr};
+        const int dst_stride[4] = {out->linesize[0], out->linesize[1], 0, 0};
         sws_scale(m_fit_context, frame->data, frame->linesize, 0, frame->height, dst, dst_stride);
     }
     av_frame_free(&frame);
-    return canvas;
+    return out;
 }
 
 } // namespace Libraries::Videodec2
