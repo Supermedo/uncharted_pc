@@ -124,7 +124,16 @@ const std::string& DataBase::DeviceTag() const {
     return device_tag;
 }
 
+namespace {
+// bbport fix/cache-open-race (0.3.6.70.1): Open is called from the pipeline cache's set-up and from the warm-up's
+// start; both could pass the `opened` check (set only at the end) and the second assigned io_worker while the first
+// one's thread ran: std::terminate at start-up ("libc++abi: terminating", 0xc0000409). Open and Close now run one at
+// a time, and a second Open waits and then returns.
+std::mutex g_open_close_mutex;
+} // namespace
+
 void DataBase::Open() {
+    std::scoped_lock open_lock{g_open_close_mutex};
     if (opened) {
         return;
     }
@@ -165,6 +174,7 @@ void DataBase::Open() {
 }
 
 void DataBase::Close() {
+    std::scoped_lock close_lock{g_open_close_mutex};
     if (!IsOpened()) {
         return;
     }
