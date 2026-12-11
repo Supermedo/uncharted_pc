@@ -33,9 +33,10 @@ namespace Serialization {
 // workgroups larger than a wave (WaveLdsBarriers: bit 7, so BB_WAVE_LDS_BARRIERS=0 rebuilds too)
 // and SharedMemoryRangePass (LdsOutOfRange: bit 6, BB_LDS_RANGE=0). Umar-Qayyum-dev's builds used
 // 10-13 for these changes on an older base: 14 keeps their caches apart. 15: bounded V_MOVREL
-// windows (MovRelWindow, U2 tiled lighting).
+// windows (MovRelWindow, U2 tiled lighting). 16: Mevlock's translation fixes (IMAGE_SAMPLE_CD derivatives,
+// V_RCP_LEGACY_F32 sign, V_CVT_PKRTZ_F16_F32 saturation, wave64 ballot halves, float atomic min/max, permutations).
 static u32 ShaderBinaryVersion() {
-    return 15u | (u32(Shader::LdsOutOfRange()) << 6) | (u32(Shader::WaveLdsBarriers()) << 7) |
+    return 16u | (u32(Shader::LdsOutOfRange()) << 6) | (u32(Shader::WaveLdsBarriers()) << 7) |
            (Shader::ReadConstWindowDwords() << 8);
 }
 static constexpr u32 ShaderMetaVersion = 8u; // bbport: InfoPersistent::cs_split_eligible
