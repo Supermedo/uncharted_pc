@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <cstdio>
 #include <boost/container/small_vector.hpp>
 #include "bbport_toggles.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -509,7 +511,43 @@ void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
-void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
+bool Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
+    // bbport (Mevlock 68d7c1ee; DriveClub port 2bf4564, red1ty, GPL-2.0; shadPS4 #5261): two depth images of
+    // different formats. A direct copy needs the exact same depth format (VUID-vkCmdCopyImage-srcImage-01548) and
+    // NVIDIA wrote outside the destination (device lost). Both 32-bit float depths (D32 / D32 with stencil) of the
+    // same shape go through the copy buffer, depth only; other pairs are not copied (the caller keeps guest memory's
+    // bytes). Logged.
+    if (src->info.props.is_depth && dst->info.props.is_depth && src->info.pixel_format != dst->info.pixel_format) {
+        const auto float32 = [](vk::Format f) {
+            return f == vk::Format::eD32Sfloat || f == vk::Format::eD32SfloatS8Uint;
+        };
+        const bool same_shape = src->info.size.width == dst->info.size.width &&
+                                src->info.size.height == dst->info.size.height &&
+                                src->info.size.depth == dst->info.size.depth && src->info.resources.levels == 1 &&
+                                dst->info.resources.levels == 1 &&
+                                src->info.resources.layers == dst->info.resources.layers;
+        static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
+        const u64 depth_bytes =
+            u64(src->info.size.width) * src->info.size.height * src->info.size.depth * src->info.resources.layers * 4;
+        const bool by_buffer = src->info.num_samples == 1 && dst->info.num_samples == 1 && same_shape &&
+                               float32(src->info.pixel_format) && float32(dst->info.pixel_format) &&
+                               depth_bytes <= COPY_BUFFER_SIZE;
+        static std::atomic<u32> said{0};
+        const u32 n = said.fetch_add(1, std::memory_order_relaxed);
+        if (n < 8 || (n & (n + 1)) == 0) {
+            std::printf("Depth copy between formats: %s %ux%u -> %s %ux%u: %s (%u so far)\n",
+                        vk::to_string(src->info.pixel_format).c_str(), src->info.size.width, src->info.size.height,
+                        vk::to_string(dst->info.pixel_format).c_str(), dst->info.size.width, dst->info.size.height,
+                        by_buffer ? "depth through the copy buffer" : "not copied (guest memory's bytes)", n + 1);
+            std::fflush(stdout);
+        }
+        if (!by_buffer) {
+            return false;
+        }
+        const auto copy_ref = staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal);
+        CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);
+        return true;
+    }
     if (src->info.num_samples == 1 && dst->info.num_samples == 1) {
         if (instance.IsMaintenance8Supported() ||
             src->info.props.is_depth == dst->info.props.is_depth) {
@@ -540,7 +578,9 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
             src->info.pixel_format, dst->info.pixel_format, src->GetImage(), dst->GetImage());
     } else {
         LOG_WARNING(Render_Vulkan, "Unimplemented depth overlap copy");
+        return false;
     }
+    return true;
 }
 
 void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
