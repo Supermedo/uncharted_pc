@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "bbport_exposure_fix.h"
 #include "bbport_focus_fix.h"
 
 namespace Serialization {
@@ -423,7 +424,8 @@ void PipelineCache::WarmUpThread() {
         std::optional<Shader::Gcn::FetchShaderData> unused;
         if (!LoadShaderMeta(meta_ar, stage.program->info, unused, stage.spec, stage.perm_idx) ||
             Shader::Backend::SPIRV::IsForcedShader(stage.program->info.pgm_hash) ||
-            BbFocusFix::FocusCentreShader(stage.program->info.pgm_hash)) {
+            BbFocusFix::FocusCentreShader(stage.program->info.pgm_hash) ||
+            BbExposureFix::ExposureShader(stage.program->info.pgm_hash)) {
             stage.program.reset();
             return;
         }
