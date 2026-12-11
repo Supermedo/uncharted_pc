@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <shared_mutex>
 #include <algorithm>
 #include <utility>
 #include <boost/container/small_vector.hpp>
@@ -13,6 +14,12 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+
+namespace Vulkan {
+/// bbport: held shared while a pipeline is created in the pipeline cache, alone while the driver's cache data is
+/// read (vk_pipeline_cache.cpp).
+std::shared_mutex& PipelineCacheUse();
+} // namespace Vulkan
 
 namespace Vulkan {
 
@@ -420,8 +427,10 @@ GraphicsPipeline::GraphicsPipeline(
         .layout = *pipeline_layout,
     };
 
+    std::shared_lock cache_use{PipelineCacheUse()};
     auto [pipeline_result, pipe] =
         device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    cache_use.unlock();
     if (pipeline_result != vk::Result::eSuccess) {
         // bbport (Mevlock, drakolordx7): some drivers refuse a pipeline only because of the
         // pipeline cache (ErrorInitializationFailed on a Radeon RX 9070 XT at start): try once

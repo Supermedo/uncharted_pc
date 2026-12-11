@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <csetjmp>
 #include <fstream>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <ranges>
 #include <string>
@@ -433,8 +435,18 @@ PipelineCache::~PipelineCache() {
     }
 }
 
+// bbport (Mevlock f1a466fd; GR2port 25bb2acc): vkGetPipelineCacheData is not called while a pipeline is being
+// created in the cache (the creations hold this shared, the read alone; creations do not wait for each other). The
+// Vulkan spec asks no such ordering, but Intel's driver faulted in it while another thread added a pipeline. Here
+// the save (every 20 s and at the exit) reads it while the preload, the workers and the GPU thread create pipelines.
+std::shared_mutex& PipelineCacheUse() {
+    static std::shared_mutex use;
+    return use;
+}
+
 size_t PipelineCache::DriverCacheSize() {
     size_t size = 0;
+    std::unique_lock use{PipelineCacheUse()};
     if (pipeline_cache && instance.GetDevice().getPipelineCacheData(*pipeline_cache, &size,
                                                                    nullptr) != vk::Result::eSuccess) {
         return 0;
@@ -449,15 +461,46 @@ void PipelineCache::SaveDriverCache() {
     }
     std::scoped_lock lock{driver_cache_mutex};
     driver_cache_dirty.store(0);
-    auto [result, data] = instance.GetDevice().getPipelineCacheData(*pipeline_cache);
-    if (result != vk::Result::eSuccess || data.empty()) {
+    // bbport (Mevlock 6e1f651c): the data goes into a buffer allocated without throwing (the cache can be over
+    // 150 MiB; vulkan-hpp's vector threw std::bad_alloc when Windows had no commit left and the game ended). With no
+    // memory the save is made at the next round. The size is asked first, the buffer allocated, then the data read
+    // with pipeline creation held off (a cache that grew in between is asked again).
+    const vk::Device device = instance.GetDevice();
+    std::unique_ptr<char[]> data;
+    size_t size = 0;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        size_t want = DriverCacheSize();
+        if (want == 0) {
+            return;
+        }
+        want += want / 16;
+        data.reset(new (std::nothrow) char[want]);
+        if (!data) {
+            std::printf("Pipeline cache: no memory to save the driver's cache data (%llu KiB), next round\n",
+                        static_cast<unsigned long long>(want / 1024));
+            driver_cache_dirty.store(1);
+            return;
+        }
+        size = want;
+        std::unique_lock use{PipelineCacheUse()};
+        const vk::Result result = device.getPipelineCacheData(*pipeline_cache, &size, data.get());
+        use.unlock();
+        if (result == vk::Result::eSuccess && size != 0) {
+            break;
+        }
+        size = 0;
+        if (result != vk::Result::eIncomplete) {
+            return;
+        }
+    }
+    if (size == 0) {
         return;
     }
     auto temp = driver_cache_path;
     temp += ".tmp";
     {
         std::ofstream file{temp, std::ios::binary | std::ios::trunc};
-        if (!file.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()))) {
+        if (!file.write(data.get(), std::streamsize(size))) {
             return;
         }
     }
