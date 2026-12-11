@@ -412,7 +412,18 @@ static ssize_t read_full(int h,void *buffer,uint64_t size,int64_t offset) {
         ssize_t n=offset<0 ? host_read(h,at+done,size-done) : pread(h,at+done,size-done,offset+(int64_t)done);
         if (n>0) { done+=(uint64_t)n; retries=0; if (h<3) break; continue; }
         if (n==0) break;
-        if (++retries>8) { if (done) break; return -1; }
+        /* After 8 quick tries wait 1 ms a try, for up to about 2 s: a short count the guest takes as
+         * complete is the data loss of #101. A failure that lasts that long is a bad guest buffer.
+         * (Mevlock 42fa1728, review hle_core C1.) */
+        if (++retries<=8) continue;
+        if (retries>8+2000) {
+            static int told;
+            if (told<20) { ++told; printf("WARNING: a file read into guest memory %p failed for 2 s: %llu of %llu bytes read\n",
+                                         (void *)(at+done),(unsigned long long)done,(unsigned long long)size); fflush(stdout); }
+            if (done) break;
+            return -1;
+        }
+        Sleep(1);
     }
     return (ssize_t)done;
 }
