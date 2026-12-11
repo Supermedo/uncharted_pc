@@ -769,6 +769,56 @@ static void __attribute__((ms_abi)) u2_chapter_activate_us(uint64_t rdi, uint64_
     (void)rsi; (void)r14; (void)regs;
     u2_chapter_activate(rdi,image,0xa60460,u2_apply_settings_us,sizeof(u2_apply_settings_us));
 }
+/* U1: a guard on the render frame's per-collection visibility bits (Mevlock 24ea20a3; BB_U1_VIS_GUARD=0: off).
+ * A game-frame job (1.02 0x339b90) walks the drawable objects and, for each, looks up its background collection in the
+ * render frame's table (0x30 bytes an entry: +0xc flags, flags >> 2 = the bits' words; +0x20 the pointer to the bits)
+ * and tests the object's bit. On an RTX 3050 laptop (U1 chapter 22, the cargo ship) that pointer held two floats and
+ * the job's read through it stopped the game (CPU fault at 0x339ed2). Where the job loads the pointer (1.02 0x339e66,
+ * 1.00 0x3396d8) a pointer that is not 0 and not mapped game memory is loaded as 0 instead, the game's own "no
+ * visibility bits" case: the object is drawn this frame. The first ones are logged with the entry's bytes. */
+static int u1_vis_guard_on(void) {
+    static int on=-1;
+    if (on<0) { const char *v=getenv("BB_U1_VIS_GUARD"); on=!(v && v[0]=='0'); }
+    return on;
+}
+static const uint64_t u1_vis_zero=0;
+static atomic_uint u1_vis_guarded;
+static void u1_vis_guard(uintptr_t entry, uint64_t *base_reg, uint64_t offset, const char *version) {
+    if (!u1_vis_guard_on() || !runtime_memory_is_mapped(entry,0x30)) return;
+    uint32_t flags; uint64_t bits;
+    memcpy(&flags,(const void *)(entry+0xc),4);
+    memcpy(&bits,(const void *)(entry+0x20),8);
+    if (!bits) return; /* the game's own "none" */
+    uint64_t words=flags>>2;
+    if (!words) words=1;
+    if (words>0x40000) words=0x40000;
+    if ((bits&3)==0 && runtime_memory_is_mapped((uintptr_t)bits,words*4)) return;
+    /* the moved load reads [base + offset + 0x20]: point it at a zero */
+    *base_reg=(uint64_t)(uintptr_t)&u1_vis_zero-offset-0x20;
+    const unsigned n=atomic_fetch_add(&u1_vis_guarded,1)+1;
+    if (n==1 || (n&(n-1))==0) {
+        const unsigned char *e=(const unsigned char *)entry;
+        char hex[0x30*3+1];
+        for (int i=0;i<0x30;++i) snprintf(hex+3*i,4,"%02x ",e[i]);
+        printf("U1 visibility guard (%s): a collection's visibility bits pointer %#llx is not game memory: read as none "
+               "(the object is drawn this frame, no crash) [%u so far]; entry %#llx: %s\n",
+               version,(unsigned long long)bits,n,(unsigned long long)entry,hex);
+        fflush(stdout);
+    }
+}
+static void __attribute__((ms_abi)) u1_vis_load_102(uint64_t rdi, uint64_t rsi, uint64_t image, uint64_t r14,
+                                                    const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi; (void)image; (void)r14;
+    RuntimeGuestRegs *r=(RuntimeGuestRegs *)regs;
+    u1_vis_guard((uintptr_t)(r->rax+r->rdx),&r->rax,r->rdx,"1.02"); /* mov rax, [rax + rdx + 0x20] */
+}
+static void __attribute__((ms_abi)) u1_vis_load_100(uint64_t rdi, uint64_t rsi, uint64_t image, uint64_t r14,
+                                                    const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi; (void)image; (void)r14;
+    RuntimeGuestRegs *r=(RuntimeGuestRegs *)regs;
+    u1_vis_guard((uintptr_t)(r->rax+r->rcx),&r->rax,r->rcx,"1.00"); /* mov rdi, [rax + rcx + 0x20] */
+}
+
 static const RuntimeGuestCallback guest_callbacks[]={
     /* U1 follow camera, build 100 */
     {"U1 follow camera (mouse)",
@@ -952,6 +1002,15 @@ static const RuntimeGuestCallback guest_callbacks[]={
     {"Constant tables written before the fill (red zone)",
       "55 41 57 41 56 41 55 41 54 53 49 b9 00 24 00 0d 10 00 00 00 48 c7 07 00 00 00 00 45 31 f6",
       0x0, 5, constant_table_pretouch, NULL},
+    /* U1 visibility bits guard (Mevlock 24ea20a3): the bits pointer's load moves to the thunk.
+     * 1.02: mov rax, [rax+rdx+0x20]; mov [rbp-0x78], rax; shr ecx, 2. 1.00: mov rdi, [rax+rcx+0x20]; mov rbx, r8;
+     * mov r8, r11 (one match in the EU 1.00 eboot, none in U2/U3). */
+    {"U1 visibility bits guard",
+      "48 8b 44 10 20 48 89 45 88 c1 e9 02",
+      0x0, 5, u1_vis_load_102, NULL},
+    {"U1 visibility bits guard",
+      "48 8b 7c 08 20 4c 89 c3 4d 89 d8",
+      0x0, 5, u1_vis_load_100, NULL},
     /* Particle run grouping, build 102 */
     {"Particle run grouping bounds from registers (red zone)",
       "4c 8b 27 48 8b 4c 24 f8 4a 8d 1c 31 4c 8b 7c 24 f0 49 29 f7",
