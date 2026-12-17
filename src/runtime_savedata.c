@@ -149,6 +149,40 @@ static ABI int32_t save_terminate(void) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     initialized=0; return 0;
 }
+/* The saves folder of the game's user and the campaign save it opened last (SAVEDATA0<game><digit>, one per
+ * playthrough: the Saves page's "in play"), and the one that mounts from the practice copy while practice mode is
+ * on (checkpoint jumps: gpu/shim/bbport_saves.cpp). Guarded by `lock`. */
+static char saves_base[600], campaign[32], practice_name[32];
+static int is_campaign(const char *name) {
+    return strlen(name)==11 && !strncmp(name,"SAVEDATA0",9) && name[9]>='1' && name[9]<='3' && name[10]>='0' && name[10]<='9';
+}
+int runtime_savedata_dir(char *out, size_t size) {
+    pthread_mutex_lock(&lock);
+    const int known=saves_base[0]!=0;
+    snprintf(out,size,"%s",saves_base);
+    pthread_mutex_unlock(&lock);
+    return known;
+}
+int runtime_savedata_campaign(char out[32]) {
+    pthread_mutex_lock(&lock);
+    const int known=campaign[0]!=0;
+    memcpy(out,campaign,32);
+    pthread_mutex_unlock(&lock);
+    return known;
+}
+void runtime_savedata_set_practice(const char *name) {
+    pthread_mutex_lock(&lock);
+    snprintf(practice_name,sizeof(practice_name),"%s",name ? name : "");
+    pthread_mutex_unlock(&lock);
+}
+/* A campaign save mounted for writing right now (the game saves it). */
+int runtime_savedata_writing(void) {
+    int writing=0;
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<SLOTS;++i) writing|=slots[i].used && slots[i].writable;
+    pthread_mutex_unlock(&lock);
+    return writing;
+}
 static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32_t mode, MountResult *result) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     if (user<0) return ERR_INVALID_USER;
@@ -157,6 +191,16 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     root(user,title,base,sizeof(base));
     snprintf(host,sizeof(host),"%s/%s",base,dir->data);
     snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,dir->data);
+    pthread_mutex_lock(&lock);
+    if (is_campaign(dir->data)) snprintf(saves_base,sizeof(saves_base),"%s",base);
+    const int practising=is_campaign(dir->data) && runtime_checkpoint_practice() && !strcmp(dir->data,practice_name);
+    if (is_campaign(dir->data)) snprintf(campaign,sizeof(campaign),"%s",dir->data);
+    pthread_mutex_unlock(&lock);
+    if (practising) {
+        /* Practice mode: this save is the practice copy (<saves>.backups/u<game>/practice/). */
+        snprintf(host,sizeof(host),"%s.backups/u%c/practice/%s",base,dir->data[9],dir->data);
+        snprintf(meta,sizeof(meta),"%s.backups/u%c/practice/%s.sce_sys",base,dir->data[9],dir->data);
+    }
     struct stat st;
     int exists=!stat(host,&st) && S_ISDIR(st.st_mode);
     if ((mode & MODE_CREATE) && exists) return ERR_EXISTS;
@@ -185,8 +229,8 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     result->status=exists ? 0 : 1; /* CREATED */
     ++mounts_done;
     pthread_mutex_unlock(&lock);
-    printf("Runtime: save data '%s' mounted at %s (%s%s)\n",dir->data,result->point.data,
-           exists ? "existing" : "created",(mode & MODE_RDONLY) ? ", read-only" : "");
+    printf("Runtime: save data '%s' mounted at %s (%s%s%s)\n",dir->data,result->point.data,
+           exists ? "existing" : "created",(mode & MODE_RDONLY) ? ", read-only" : "",practising ? ", practice copy" : "");
     return 0;
 }
 static ABI int32_t save_mount(const Mount1 *m, MountResult *result) {
