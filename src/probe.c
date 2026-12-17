@@ -834,6 +834,19 @@ static size_t find_pattern(Segment *segments, uint64_t ns, const char *pattern, 
     }
     return matches;
 }
+/* A thunk inside a guest function that calls host code keeps all of ymm0-15 whole: under the Microsoft x64
+ * convention every upper half may change across a call (a vzeroupper in host code clears them all), while the guest
+ * may hold 256-bit values in any of them there (the game's job worker loop moves ymm data). vmovdqu [rsp+base+32x],
+ * ymmx (store) or back (load); 16 x 9 bytes. Mevlock 14ede4fd (review guest_patches A2). */
+static size_t emit_ymm_spill(unsigned char *t, uint32_t base, int store) {
+    size_t k=0;
+    for (int x=0;x<16;++x) {
+        const uint32_t disp=base+32u*(uint32_t)x;
+        t[k++]=0xc5; t[k++]=x<8 ? 0xfe : 0x7e; t[k++]=store ? 0x7f : 0x6f; t[k++]=(unsigned char)(0x84|(x&7)<<3); t[k++]=0x24;
+        memcpy(t+k,&disp,4); k+=4;
+    }
+    return k;
+}
 static void install_game_callbacks(Segment *segments, uint64_t ns, uint64_t image_size) {
     size_t count=0;
     const RuntimeGuestCallback *callbacks=runtime_guest_callbacks(&count);
@@ -841,7 +854,7 @@ static void install_game_callbacks(Segment *segments, uint64_t ns, uint64_t imag
     size_t used=0;
     /* Sized from the table, so no entry is dropped for room (a fixed 32 used to cut the table's end
      * without a word, and 8 KiB of thunks about 25 hooks). */
-    const size_t thunk_bytes=(count ? count : 1)*320;
+    const size_t thunk_bytes=(count ? count : 1)*512;
     uint8_t installed[count ? count : 1];
     uint64_t hook_offsets[count ? count : 1]; size_t hooks_done=0;
     memset(installed,0,sizeof(installed));
@@ -871,21 +884,19 @@ static void install_game_callbacks(Segment *segments, uint64_t ns, uint64_t imag
             printf("Callbacks: no thunk memory near the image: %s and the ones after it not installed\n",c->name);
             return;
         }
-        if (used+320>thunk_bytes) { printf("Callbacks: thunk memory full at %s, the rest not installed\n",c->name); break; }
+        if (used+512>thunk_bytes) { printf("Callbacks: thunk memory full at %s, the rest not installed\n",c->name); break; }
         unsigned char *t=thunks+used, *f=image+offset;
         size_t k=0;
-        /* pushfq; push rax rcx rdx r8-r11 rbx r12 r13 r15 (the RuntimeGuestRegs block); mov rbx, rsp;
-         * and rsp, -16; sub rsp, 0xb0 (shadow space, the fifth argument, 8 xmm saves): works at a
-         * function's start and inside it */
-        static const unsigned char save[]={0x9c,0x50,0x51,0x52,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53,0x53,
+        /* lea rsp, [rsp-0x80] (a hook inside a leaf function must not touch the 128 bytes below rsp it
+         * keeps locals in; after drakolordx7 / Mevlock); pushfq; push rax rcx rdx r8-r11 rbx r12 r13 r15
+         * (the RuntimeGuestRegs block); mov rbx, rsp; and rsp, -16; sub rsp, 0x230 (shadow space, the
+         * fifth argument, ymm0-15 whole at +0x30): works at a function's start and inside it */
+        static const unsigned char save[]={0x48,0x8d,0x64,0x24,0x80,
+                                           0x9c,0x50,0x51,0x52,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53,0x53,
                                            0x41,0x54,0x41,0x55,0x41,0x57,
-                                           0x48,0x89,0xe3,0x48,0x83,0xe4,0xf0,0x48,0x81,0xec,0xb0,0x00,0x00,0x00};
+                                           0x48,0x89,0xe3,0x48,0x83,0xe4,0xf0,0x48,0x81,0xec,0x30,0x02,0x00,0x00};
         memcpy(t+k,save,sizeof(save)); k+=sizeof(save);
-        for (int x=0;x<8;++x) {                                     /* movdqu [rsp+0x30+16x], xmmx */
-            const uint32_t disp=0x30u+16u*(uint32_t)x;
-            t[k++]=0xf3; t[k++]=0x0f; t[k++]=0x7f; t[k++]=(unsigned char)(0x84|x<<3); t[k++]=0x24;
-            memcpy(t+k,&disp,4); k+=4;
-        }
+        k+=emit_ymm_spill(t+k,0x30,1);
         t[k++]=0x48; t[k++]=0x89; t[k++]=0xf9;                      /* mov rcx, rdi */
         t[k++]=0x48; t[k++]=0x89; t[k++]=0xf2;                      /* mov rdx, rsi */
         const uintptr_t base=(uintptr_t)image, host=(uintptr_t)c->callback;
@@ -894,14 +905,11 @@ static void install_game_callbacks(Segment *segments, uint64_t ns, uint64_t imag
         t[k++]=0x48; t[k++]=0x89; t[k++]=0x5c; t[k++]=0x24; t[k++]=0x20; /* mov [rsp+0x20], rbx (regs) */
         t[k++]=0x48; t[k++]=0xb8; memcpy(t+k,&host,8); k+=8;        /* movabs rax, callback */
         t[k++]=0xff; t[k++]=0xd0;                                   /* call rax */
-        for (int x=0;x<8;++x) {                                     /* movdqu xmmx, [rsp+0x30+16x] */
-            const uint32_t disp=0x30u+16u*(uint32_t)x;
-            t[k++]=0xf3; t[k++]=0x0f; t[k++]=0x6f; t[k++]=(unsigned char)(0x84|x<<3); t[k++]=0x24;
-            memcpy(t+k,&disp,4); k+=4;
-        }
-        /* mov rsp, rbx; pop r15 r13 r12 rbx r11-r8 rdx rcx rax; popfq */
+        k+=emit_ymm_spill(t+k,0x30,0);
+        /* mov rsp, rbx; pop r15 r13 r12 rbx r11-r8 rdx rcx rax; popfq; lea rsp, [rsp+0x80] */
         static const unsigned char restore[]={0x48,0x89,0xdc,0x41,0x5f,0x41,0x5d,0x41,0x5c,0x5b,
-                                              0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5a,0x59,0x58,0x9d};
+                                              0x41,0x5b,0x41,0x5a,0x41,0x59,0x41,0x58,0x5a,0x59,0x58,0x9d,
+                                              0x48,0x8d,0xa4,0x24,0x80,0x00,0x00,0x00};
         memcpy(t+k,restore,sizeof(restore)); k+=sizeof(restore);
         memcpy(t+k,f,c->moved); k+=c->moved;                       /* the moved instructions */
         int32_t back=(int32_t)((int64_t)(uintptr_t)(f+c->moved)-(int64_t)(uintptr_t)(t+k+5));
