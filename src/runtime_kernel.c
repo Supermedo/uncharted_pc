@@ -86,20 +86,37 @@ static ABI uint64_t process_time_counter(void) {
 }
 static ABI uint64_t process_time_frequency(void) { return 1000000000; }
 static ABI uint64_t read_tsc(void) { return __rdtsc(); }
+/* The TSC's rate, measured once (the first caller; others wait for it): the monotonic clock and the TSC read as
+ * close pairs (the tightest of 16 TSC-clock-TSC readings, the clock taken at the TSC's midpoint) 50 ms apart. Read
+ * separately on each side of one 20 ms sleep, a preemption between the two readings (likely at start, when every
+ * core is busy) skewed it, 1 % for 200 us, for every guest conversion of TSC ticks to time for the whole session;
+ * two first callers could also get two values. Mevlock 7efb477a (review hle_core B4). */
 static uint64_t tsc_hz;
-static ABI uint64_t tsc_frequency(void) {
-    if (!tsc_hz) {
-        struct timespec a,b,nap={0,20000000};
-        clock_gettime(CLOCK_MONOTONIC,&a); uint64_t t0=__rdtsc();
-#ifdef _WIN32
-        (void)nap; compat_sleep_ns(20000000);
-#else
-        nanosleep(&nap,NULL);
-#endif
-        clock_gettime(CLOCK_MONOTONIC,&b); uint64_t t1=__rdtsc();
-        uint64_t ns=(uint64_t)(b.tv_sec-a.tv_sec)*1000000000+(uint64_t)(b.tv_nsec-a.tv_nsec);
-        tsc_hz=(t1-t0)*1000000000/(ns ? ns : 1);
+static void tsc_clock_pair(int64_t *ns, uint64_t *tsc) {
+    uint64_t best=UINT64_MAX;
+    for (int i=0;i<16;++i) {
+        struct timespec c;
+        const uint64_t t0=__rdtsc();
+        clock_gettime(CLOCK_MONOTONIC,&c);
+        const uint64_t t1=__rdtsc();
+        if (t1-t0<best) { best=t1-t0; *ns=(int64_t)c.tv_sec*1000000000+c.tv_nsec; *tsc=t0+(t1-t0)/2; }
     }
+}
+static void tsc_measure(void) {
+    int64_t n0=0, n1=0; uint64_t t0=0, t1=0;
+    tsc_clock_pair(&n0,&t0);
+#ifdef _WIN32
+    compat_sleep_ns(50000000);
+#else
+    struct timespec nap={0,50000000}; nanosleep(&nap,NULL);
+#endif
+    tsc_clock_pair(&n1,&t1);
+    const int64_t ns=n1-n0;
+    tsc_hz=(uint64_t)((double)(t1-t0)*1e9/(double)(ns>0 ? ns : 1));
+}
+static ABI uint64_t tsc_frequency(void) {
+    static pthread_once_t once=PTHREAD_ONCE_INIT;
+    pthread_once(&once,tsc_measure);
     return tsc_hz;
 }
 /* Shared with the GPU library so flip/label timestamps use the guest's clock. */
