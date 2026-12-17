@@ -819,6 +819,54 @@ static void __attribute__((ms_abi)) u1_vis_load_100(uint64_t rdi, uint64_t rsi, 
     u1_vis_guard((uintptr_t)(r->rax+r->rcx),&r->rax,r->rcx,"1.00"); /* mov rdi, [rax + rcx + 0x20] */
 }
 
+/* U3: animated camera additives end at full weight: a one-frame camera snap (Mevlock 6685b50c; BB_CAMERA_ADDITIVE_FADE=0:
+ * off). The game's own bug, on PS4 too (the desert horse ride's sway, boats, vehicles). The additives (camera-shake.cpp,
+ * per player a table of 50 x 0x50) carry a weight (+0x24) the game moves toward its target at most 300/fade-in per
+ * second; a state change stops one with a 0.2 s fade (end = now + 60 ticks), but IsDone removes it as soon as the end
+ * time (+0x30) passes, while its weight is still ~1-2: the camera jumps by the whole remaining additive in one frame.
+ * At the per-frame removal loop (1.02 0x10217f6, 1.00 0x6b4d76) an additive taken out with a weight above 0 stays
+ * until its weight reaches 0: end time moved to now, the fade-in time set to the fade-out (else 0.2 s), its key (+8)
+ * cleared so a new start crossfades. After 3 s past its end it goes regardless. The table and clock globals are read
+ * from the game's own lea instructions (byte-checked) at each version's addresses. */
+static unsigned char *u3_cam_lea(unsigned char *image, uint64_t at, unsigned char rex, unsigned char modrm) {
+    if (image[at]!=rex || image[at+1]!=0x8d || image[at+2]!=modrm) return NULL;
+    int32_t d; memcpy(&d,image+at+3,4);
+    return image+at+7+d;
+}
+static void __attribute__((ms_abi)) u3_camera_additive(uint64_t rdi, uint64_t rsi, uint64_t image_base, uint64_t r14,
+                                                       const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi;
+    static int ready, on;
+    static unsigned char *table, *clock_ptr;
+    if (!ready) {
+        ready=1;
+        const char *v=getenv("BB_CAMERA_ADDITIVE_FADE");
+        static const uint64_t sites[2][2]={{0x10217ce,0x102332d},{0x6b4d4e,0xe6461c}}; /* 1.02, 1.00: table lea, clock lea */
+        unsigned char *image=(unsigned char *)(uintptr_t)image_base;
+        for (int i=0;i<2 && !table;++i) { /* (only U3 has the hooked bytes; its image is over 0x1500000 bytes) */
+            unsigned char *t=u3_cam_lea(image,sites[i][0],0x4c,0x3d), *k=u3_cam_lea(image,sites[i][1],0x48,0x05);
+            if (t && k) { table=t; clock_ptr=k; printf("U3 camera additives: fade-out fix on (%s)\n",i ? "1.00" : "1.02"); }
+        }
+        on=table && !(v && v[0]=='0');
+        if (!table) printf("U3 camera additives: fade-out fix unavailable (globals not found)\n");
+        fflush(stdout);
+    }
+    if (!on || !(regs->rax&0xff) || r14>3) return;   /* not done, or not a player */
+    unsigned char *const *clk=(unsigned char *const *)(clock_ptr+0x18);
+    if (!*clk) return;
+    const int32_t now=*(const int32_t *)(*clk+0x94);
+    unsigned char *e=table+r14*0xfa0+regs->rbx;     /* the entry IsDone was asked about */
+    float w; int32_t end, fin, fout;
+    memcpy(&w,e+0x24,4); memcpy(&end,e+0x30,4); memcpy(&fin,e+0x34,4); memcpy(&fout,e+0x38,4);
+    if (!(w>1e-4f) || now-end>900) return;          /* faded out (or stuck 3 s): the game removes it */
+    if (end>now) { end=now; memcpy(e+0x30,&end,4); } /* a one-shot at its last frame: fade from now */
+    if (fin<=0) { fin=fout>0 ? fout : 60; memcpy(e+0x34,&fin,4); }
+    memset(e+8,0,4);                                 /* retired: a new start of it is a new additive */
+    ((RuntimeGuestRegs *)regs)->rax&=~(uint64_t)0xff; /* not done yet */
+    static int said;
+    if (!said) { said=1; printf("U3 camera additives: one ended at weight %.2f: fading it out first (logged once)\n",(double)w); fflush(stdout); }
+}
+
 static const RuntimeGuestCallback guest_callbacks[]={
     /* U1 follow camera, build 100 */
     {"U1 follow camera (mouse)",
@@ -1002,6 +1050,11 @@ static const RuntimeGuestCallback guest_callbacks[]={
     {"Constant tables written before the fill (red zone)",
       "55 41 57 41 56 41 55 41 54 53 49 b9 00 24 00 0d 10 00 00 00 48 c7 07 00 00 00 00 45 31 f6",
       0x0, 5, constant_table_pretouch, NULL},
+    /* U3 camera additive fade-out (Mevlock 6685b50c): the removal loop after IsDone, mov ecx,[r13+r14*4];
+     * test al,al move to the thunk (the same bytes in 1.02 and 1.00; one match in the EU 1.00 U3 executable). */
+    {"U3 camera additive fade-out",
+      "43 8b 4c b5 00 84 c0 74 73",
+      0x0, 7, u3_camera_additive, NULL},
     /* U1 visibility bits guard (Mevlock 24ea20a3): the bits pointer's load moves to the thunk.
      * 1.02: mov rax, [rax+rdx+0x20]; mov [rbp-0x78], rax; shr ecx, 2. 1.00: mov rdi, [rax+rcx+0x20]; mov rbx, r8;
      * mov r8, r11 (one match in the EU 1.00 eboot, none in U2/U3). */
