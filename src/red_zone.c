@@ -455,6 +455,51 @@ static int by_thunk(const void *a, const void *b) {
     const uint64_t x=((const Region *)a)->thunk, y=((const Region *)b)->thunk;
     return x<y ? -1 : x>y;
 }
+static int function_by_start(const void *a, const void *b) {
+    const uint64_t x=((const Function *)a)->start, y=((const Function *)b)->start;
+    return x<y ? -1 : x>y;
+}
+static Function *code_functions;
+static size_t code_function_count;
+static RedZoneSegment *code_segments;
+int red_zone_code_open(unsigned char *base, uint64_t size, const RedZoneSegment *segs, size_t count) {
+    red_zone_code_close();
+    code_segments=malloc((count ? count : 1)*sizeof(*code_segments));
+    if (!code_segments) return 0;
+    memcpy(code_segments,segs,count*sizeof(*segs));
+    image=base; image_size=size; segments=code_segments; segment_count=count;
+    ZydisDecoderInit(&decoder,ZYDIS_MACHINE_MODE_LONG_64,ZYDIS_STACK_WIDTH_64);
+    code_functions=find_functions(&code_function_count);
+    if (code_functions) qsort(code_functions,code_function_count,sizeof(*code_functions),function_by_start);
+    return code_functions && code_function_count;
+}
+int red_zone_code_start(uint64_t offset) {
+    size_t low=0, high=code_function_count;
+    while (low<high) {                                               /* the last function starting at or before */
+        const size_t middle=(low+high)/2;
+        if (code_functions[middle].start<=offset) low=middle+1; else high=middle;
+    }
+    if (!low) return 0;
+    const Function *f=&code_functions[low-1];
+    if (offset>=f->end) return 0;
+    ZydisDecodedInstruction in;
+    ZydisDecoderContext context;
+    uint64_t at=f->start;
+    while (at<offset) {
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder,&context,image+at,(ZyanUSize)(f->end-at),&in))) return 0;
+        at+=in.length;
+        if (in.mnemonic==ZYDIS_MNEMONIC_JMP && in.raw.imm[0].is_relative &&
+            at+(uint64_t)in.raw.imm[0].value.s>=image_size)             /* a patch's jump out: its padding */
+            while (at<offset && (image[at]==0x90 || image[at]==0xcc)) ++at;
+    }
+    return at==offset;
+}
+void red_zone_code_close(void) {
+    free(code_functions); code_functions=NULL; code_function_count=0;
+    free(code_segments); code_segments=NULL;
+    segments=NULL; segment_count=0;
+}
+
 void red_zone_patch(unsigned char *base, uint64_t size, const RedZoneSegment *segs, size_t count) {
     const char *mode=getenv("BB_RED_ZONE");
     if (mode && !strcmp(mode,"0")) { printf("Red zone: BB_RED_ZONE=0, guest functions left as they are\n"); return; }

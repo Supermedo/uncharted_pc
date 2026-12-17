@@ -19,6 +19,14 @@ void red_zone_reserve(unsigned char *image, uint64_t image_size);
 void red_zone_patch(unsigned char *image, uint64_t image_size, const RedZoneSegment *segments, size_t count);
 /* 1 when `address` is in a thunk: *site is the guest offset of the instructions it runs. */
 int red_zone_site(uint64_t address, uint64_t *site);
+/* Instruction starts of the guest's code for the patch passes that find their sites by a byte pattern: after
+ * red_zone_code_open (the functions of each module's .eh_frame_hdr), red_zone_code_start says whether `offset` is
+ * where an instruction of a listed function begins, decoded from that function's start (a jump out padded with nops
+ * or breakpoints by an earlier patch decodes as such). 0 too for an offset in no listed function or with no table.
+ * From Mevlock's port (233cda47). */
+int red_zone_code_open(unsigned char *image, uint64_t image_size, const RedZoneSegment *segments, size_t count);
+int red_zone_code_start(uint64_t offset);
+void red_zone_code_close(void);
 /* The exception handler resolved a fault at `rip` (a guest page tracked by the GPU code). */
 void red_zone_fault_handled(uint64_t rip);
 #endif
