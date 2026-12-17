@@ -75,6 +75,7 @@ void SharedMemoryBarrierPass(IR::Program& program, const RuntimeInfo& runtime_in
 void SharedMemorySimplifyPass(IR::Program& program, const Profile& profile);
 void SharedMemoryToStoragePass(IR::Program& program, const RuntimeInfo& runtime_info,
                                const Profile& profile);
-void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info);
+void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info,
+                           const Profile& profile);
 
 } // namespace Shader::Optimization

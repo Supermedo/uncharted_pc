@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <cstdio>
 #include "common/alignment.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/program.h"
+#include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 
 namespace Shader::Optimization {
@@ -69,12 +72,27 @@ static bool IsSharedLoad(IR::Opcode opcode) {
            opcode == IR::Opcode::LoadSharedU64;
 }
 
-void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info) {
+void SharedMemoryRangePass(IR::Program& program, const RuntimeInfo& runtime_info,
+                           const Profile& profile) {
     const u32 size = runtime_info.hw.cs.shared_memory_size;
     if (!LdsOutOfRange() || program.info.hw_stage != HwStage::Compute || size == 0) {
         return;
     }
     const u32 sink = Common::AlignUp(size, sizeof(u64));
+    // The sink must fit under the device's limit (BilalReloaded's 0.8.4, via Mevlock 6d380014): a shader at the
+    // limit (U2 9bd0e806 uses 32 KiB; some GPUs allow exactly 32 KiB) would otherwise declare more shared memory
+    // than the device has. Such a shader keeps its accesses unchecked, as before the pass. NVIDIA (48 KiB) is never
+    // near it.
+    if (profile.max_shared_memory_size != 0 && u64(sink) + sizeof(u64) > profile.max_shared_memory_size) {
+        static std::atomic<u32> reported{0};
+        if (reported.fetch_add(1, std::memory_order_relaxed) < 8) {
+            std::printf("GPU: cs %016llx: %u bytes of LDS leave no room for the bounds check's sink under the "
+                        "device's %u: not checked\n",
+                        static_cast<unsigned long long>(program.info.pgm_hash), size,
+                        profile.max_shared_memory_size);
+        }
+        return;
+    }
     bool any = false;
     for (IR::Block* const block : program.blocks) {
         for (auto it = block->Instructions().begin(); it != block->Instructions().end();) {
