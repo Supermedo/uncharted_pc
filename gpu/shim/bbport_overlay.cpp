@@ -142,20 +142,6 @@ void Store(std::atomic<T>& target, T value, bool changed) {
     }
 }
 
-void Checkbox(const char* label, std::atomic<bool>& value) {
-    bool v = value;
-    // The widget runs first: as one argument list, v could be read before it changed.
-    const bool changed = ImGui::Checkbox(label, &v);
-    Store(value, v, changed);
-}
-
-void Slider(const char* label, std::atomic<float>& value, float lo, float hi) {
-    float v = value;
-    const bool changed = ImGui::SliderFloat(label, &v, lo, hi, "%.2f");
-    Store(value, v, changed);
-}
-
-// Quit game: the confirmation's labels.
 struct QuitText {
     const char *button, *title, *body, *quit, *cancel, *quitting;
 };
@@ -187,17 +173,6 @@ void Quit() {
     }).detach();
 }
 
-void Hint(const char* text) {
-    ImGui::SameLine();
-    ImGui::TextDisabled("(?)");
-    if (ImGui::BeginItemTooltip()) {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
-        ImGui::TextUnformatted(text);
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
-    }
-}
-
 // The launcher's colours (launcher/uncharted_launcher.py: dark brown panels, gold accents, warm white text).
 ImVec4 Hex(uint32_t rgb, float alpha = 1.0f) {
     return ImVec4(float(rgb >> 16 & 0xff) / 255.0f, float(rgb >> 8 & 0xff) / 255.0f, float(rgb & 0xff) / 255.0f, alpha);
@@ -216,8 +191,8 @@ void ApplyTheme(ImGuiStyle& style) {
     c[ImGuiCol_PopupBg] = Hex(theme_surface, 0.98f);
     c[ImGuiCol_Border] = Hex(theme_line);
     c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    c[ImGuiCol_FrameBg] = Hex(theme_card);
-    c[ImGuiCol_FrameBgHovered] = Hex(theme_card_hi);
+    c[ImGuiCol_FrameBg] = Hex(0x120e0a);
+    c[ImGuiCol_FrameBgHovered] = Hex(theme_button);
     c[ImGuiCol_FrameBgActive] = Hex(theme_button_hi);
     c[ImGuiCol_TitleBg] = Hex(theme_panel);
     c[ImGuiCol_TitleBgActive] = Hex(theme_surface);
@@ -271,17 +246,413 @@ void ApplyTheme(ImGuiStyle& style) {
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.5f);
 }
 
-// The page BB_MENU_TEST selects next (test only; MenuTest below).
+// The page BB_MENU_TEST opens next (test only; MenuTest below).
 const char* test_page = nullptr;
-ImGuiTabItemFlags TabFlags(const char* name) {
-    if (test_page && !std::strcmp(test_page, name)) {
-        test_page = nullptr;
-        return ImGuiTabItemFlags_SetSelected;
+
+// ---- The menu's look: a centred panel over the dimmed game, pages in a sidebar, settings in cards with the label on
+// the left and the control on the right, and a footer that explains the setting under the mouse or the controller's
+// focus (the controller has no hover tooltips). ----
+float K() {
+    return base_scale;
+}
+const char* info_next = nullptr;  // the explanation of the row in focus this frame
+
+void Explain(const char* text) {
+    if (text && (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused())) {
+        info_next = text;
     }
-    return 0;
 }
 
-// The Saves page: the running game's campaign saves (bbport_saves.h). Re-read from disk once a second while shown.
+void SectionBegin(const char* title) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * K()));
+    ImGui::PushStyleColor(ImGuiCol_Text, Hex(theme_gold));
+    ImGui::TextUnformatted(title);
+    ImGui::PopStyleColor();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * K(), 14.0f * K()));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f * K());
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Hex(theme_card, 0.92f));
+    ImGui::BeginChild(title, ImVec2(0.0f, 0.0f),
+                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding |
+                          ImGuiChildFlags_NavFlattened);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+}
+void SectionEnd() {
+    ImGui::EndChild();
+}
+
+// The label on the left; the next item fills the right part of the row.
+void RowLabel(const char* label) {
+    const float x = ImGui::GetCursorPosX();
+    const float w = ImGui::GetContentRegionAvail().x;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(x + w * 0.46f);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+}
+
+bool RowCombo(const char* label, const char* preview, const char* info) {
+    RowLabel(label);
+    char id[96];
+    std::snprintf(id, sizeof(id), "##%s", label);
+    const bool open = ImGui::BeginCombo(id, preview, ImGuiComboFlags_HeightLarge);
+    if (open) {
+        info_next = info;  // the list belongs to this row (the popup is the current window now)
+    } else {
+        Explain(info);
+    }
+    return open;
+}
+
+void ValueRow(const char* label, const char* value, const char* info = nullptr) {
+    RowLabel(label);
+    ImGui::TextDisabled("%s", value);
+    Explain(info);
+}
+
+// A switch like the launcher's: label on the left, the switch at the right end of the row.
+bool ToggleSwitch(const char* label, bool& v, const char* info) {
+    const float x = ImGui::GetCursorPosX(), w = ImGui::GetContentRegionAvail().x;
+    const float h = ImGui::GetFrameHeight(), tw = h * 1.85f;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(x + w - tw);
+    char id[96];
+    std::snprintf(id, sizeof(id), "##toggle %s", label);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(tw, h));
+    if (pressed) {
+        v = !v;
+    }
+    Explain(info);
+    const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    // The knob slides over a few frames.
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const ImGuiID key = ImGui::GetItemID();
+    const float target = v ? 1.0f : 0.0f;
+    float t = storage->GetFloat(key, target);
+    t += (target - t) * std::min(1.0f, ImGui::GetIO().DeltaTime * 14.0f);
+    if (std::abs(target - t) < 0.01f) {
+        t = target;
+    }
+    storage->SetFloat(key, t);
+    const ImVec4 track = ImLerp(Hex(hot ? 0x3d3022 : theme_track), Hex(hot ? theme_gold_hi : theme_gold), t);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + tw, p.y + h), ImGui::GetColorU32(track), h * 0.5f);
+    const float r = h * 0.5f - 3.0f * K();
+    dl->AddCircleFilled(ImVec2(p.x + h * 0.5f + t * (tw - h), p.y + h * 0.5f), r,
+                        ImGui::GetColorU32(ImLerp(Hex(0xa3957d), Hex(0x1a1408), t)));
+    return pressed;
+}
+
+void Toggle(const char* label, std::atomic<bool>& value, const char* info) {
+    bool v = value;
+    const bool changed = ToggleSwitch(label, v, info);  // first: as one argument list, v could be read first
+    Store(value, v, changed);
+}
+
+void SliderRow(const char* label, std::atomic<float>& value, float lo, float hi, const char* info) {
+    RowLabel(label);
+    char id[96];
+    std::snprintf(id, sizeof(id), "##%s", label);
+    float v = value;
+    const bool changed = ImGui::SliderFloat(id, &v, lo, hi, "%.2f");
+    Explain(info);
+    Store(value, v, changed);
+}
+
+void Warn(const char* text) {
+    ImGui::PushTextWrapPos();
+    ImGui::TextColored(Hex(theme_warn), "%s", text);
+    ImGui::PopTextWrapPos();
+}
+
+bool PrimaryButton(const char* label, const ImVec2& size = ImVec2(0.0f, 0.0f)) {
+    ImGui::PushStyleColor(ImGuiCol_Button, Hex(theme_gold));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Hex(theme_gold_hi));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, Hex(theme_gold_dim));
+    ImGui::PushStyleColor(ImGuiCol_Text, Hex(0x1a1408));
+    const bool pressed = ImGui::Button(label, size);
+    ImGui::PopStyleColor(4);
+    return pressed;
+}
+
+float ButtonWidth(const char* label) {
+    return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+// A small rounded tag ("IN PLAY").
+void Pill(const char* text, uint32_t color) {
+    const ImVec2 size = ImGui::CalcTextSize(text);
+    const ImVec2 pad(8.0f * K(), 2.0f * K());
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + size.x + pad.x * 2.0f, p.y + size.y + pad.y * 2.0f),
+                      ImGui::GetColorU32(Hex(color, 0.16f)), 99.0f);
+    dl->AddText(ImVec2(p.x + pad.x, p.y + pad.y), ImGui::GetColorU32(Hex(color)), text);
+    ImGui::Dummy(ImVec2(size.x + pad.x * 2.0f, size.y + pad.y * 2.0f));
+}
+
+// A card with a gold edge for things that need the player (restart, practice mode). Ended with ImGui::EndChild.
+void NoticeBegin(const char* id) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * K(), 12.0f * K()));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f * K());
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Hex(theme_gold, 0.08f));
+    ImGui::PushStyleColor(ImGuiCol_Border, Hex(theme_gold_dim));
+    ImGui::BeginChild(id, ImVec2(0.0f, 0.0f),
+                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders |
+                          ImGuiChildFlags_NavFlattened);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+}
+
+// Text on the left, a gold button at the right end of the same line; true when it is pressed.
+bool NoticeLine(const char* text, const char* button) {
+    const float x = ImGui::GetCursorPosX(), w = ImGui::GetContentRegionAvail().x;
+    const float bw = ButtonWidth(button);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushTextWrapPos(x + w - bw - 16.0f * K());
+    ImGui::TextColored(Hex(theme_gold_hi), "%s", text);
+    ImGui::PopTextWrapPos();
+    ImGui::SameLine(x + w - bw);
+    return PrimaryButton(button);
+}
+
+void RestartNotice() {
+    auto& s = BbSettings::Get();
+    if (s.object_motion != s.startup_object_motion || s.live_resolution != s.startup_live_resolution ||
+        BbSettings::ResolutionNeedsRestart()) {
+        NoticeBegin("##restart");
+        if (NoticeLine("Some changes apply after the game restarts.", "Restart now")) {
+            BbSettings::Save();
+            runtime_restart();
+        }
+        ImGui::EndChild();
+        ImGui::Dummy(ImVec2(0.0f, 4.0f * K()));
+    }
+}
+
+const char* NotSupported(bool supported, const char* label, char* buffer, size_t size) {
+    if (supported) {
+        return label;
+    }
+    std::snprintf(buffer, size, "%s  (not on this GPU)", label);
+    return buffer;
+}
+
+// ---- Pages ----
+
+void PicturePage() {
+    auto& s = BbSettings::Get();
+    RestartNotice();
+    SectionBegin("UPSCALER");
+    static const char* upscalers[] = {"Off", "FSR 3.1", "FSR 4 (INT8)", "FSR 4.1.1 (INT8)",
+                                      "TAA (native anti-aliasing)", "DLSS (NVIDIA RTX)", "XeSS (Intel)"};
+    const int upscaler = s.upscaler;
+    if (RowCombo("Upscaler", upscalers[upscaler],
+                 "How the scene is anti-aliased and upscaled. FSR 3.1 and TAA run on any GPU; FSR 4 needs "
+                 "INT8 support, DLSS an NVIDIA RTX card, XeSS works best on Intel Arc.")) {
+        for (int i = 0; i < BbSettings::UpscalerCount; ++i) {
+            const bool supported = i == BbSettings::UpscalerFsr4     ? s.fsr4_supported.load()
+                                   : i == BbSettings::UpscalerFsr411 ? s.fsr411_supported.load()
+                                   : i == BbSettings::UpscalerDlss   ? s.dlss_supported.load()
+                                   : i == BbSettings::UpscalerXess   ? s.xess_supported.load()
+                                                                     : true;
+            char label[96];
+            ImGui::BeginDisabled(!supported);
+            if (ImGui::Selectable(NotSupported(supported, upscalers[i], label, sizeof(label)), i == upscaler)) {
+                Store(s.upscaler, i, true);
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::EndCombo();
+    }
+    char problem_text[512];
+    if (const char* problem = s.dlss_problem.load(); problem && upscaler == BbSettings::UpscalerDlss) {
+        std::snprintf(problem_text, sizeof(problem_text), "DLSS: %s", problem);
+        Warn(problem_text);
+    }
+    if (const char* problem = s.xess_problem.load(); problem && upscaler == BbSettings::UpscalerXess) {
+        std::snprintf(problem_text, sizeof(problem_text), "XeSS: %s", problem);
+        Warn(problem_text);
+    }
+    if (const char* problem = s.fsr4_problem.load()) {
+        std::snprintf(problem_text, sizeof(problem_text), "FSR 4 unavailable: %s%s", problem,
+                      BbSettings::IsFsr4(s.upscaler) ? "" : " The mode above is active; FSR 4 can be picked again.");
+        Warn(problem_text);
+    }
+    const bool upscaler_on = s.upscaler != BbSettings::UpscalerOff;
+    const bool taa = s.upscaler == BbSettings::UpscalerTaa;
+    ImGui::BeginDisabled(!upscaler_on || taa);
+    const int preset = taa ? BbSettings::NativeAA : s.preset.load();
+    char preset_label[64];
+    std::snprintf(preset_label, sizeof(preset_label), "%s (x%.1f)", BbSettings::PresetName(preset),
+                  BbSettings::PresetScale(preset));
+    if (RowCombo("Quality preset", preset_label,
+                 BbSettings::FixedRenderSession()
+                     ? "How much smaller than the output the scene renders. Changes apply after a restart in this "
+                       "session (the render size was fixed at start)."
+                     : "How much smaller than the output the scene renders: Native AA keeps the full size and only "
+                       "anti-aliases. Applies from the next frame.")) {
+        for (int i = 0; i < BbSettings::PresetCount; ++i) {
+            char label[96];
+            const float scale = BbSettings::PresetScale(i);
+            const int output = s.output_res;
+            std::snprintf(label, sizeof(label), "%s (x%.1f, render %dx%d)", BbSettings::PresetName(i), scale,
+                          int(std::lround(BbSettings::OutputWidths[output] / scale / 2) * 2),
+                          int(std::lround(BbSettings::OutputHeights[output] / scale / 2) * 2));
+            if (ImGui::Selectable(label, i == preset)) {
+                Store(s.preset, i, true);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    char render[48];
+    std::snprintf(render, sizeof(render), "%d x %d", s.active_render_width.load(), s.active_render_height.load());
+    ValueRow("Scene renders at", render, "The size the game's 3D scene is drawn at right now, before upscaling.");
+    if (BbSettings::FixedRenderSession()) {
+        ValueRow("Preset at start", BbSettings::PresetName(s.startup_preset));
+    }
+    if (BbSettings::IsFsr4(s.upscaler)) {
+        Toggle("FSR 4 auto exposure", s.fsr4_auto_exposure,
+               "FSR 4 normalises colour by exposure to decide when to drop old frames. Try it off if you see "
+               "ghosting. Applies at once.");
+        Toggle("FSR 4 invert jitter", s.fsr4_invert_jitter,
+               "A check for ghosting and smearing with FSR 4. Applies at once.");
+    }
+    SectionEnd();
+
+    ImGui::BeginDisabled(!upscaler_on);
+    SectionBegin("SHARPNESS AND DETAIL");
+    Toggle("Sharpening", s.sharpen, "AMD's RCAS sharpening after upscaling.");
+    ImGui::BeginDisabled(!s.sharpen);
+    SliderRow("Strength", s.sharpness, 0.0f, 2.0f,
+              "Up to 1: the upscaler's own sharpening. Above 1 an extra pass is added. Ctrl+click to type a value.");
+    ImGui::EndDisabled();
+    Toggle("Sub-pixel jitter", s.jitter,
+           "The scene shifts by a fraction of a pixel each frame so the upscaler gathers detail from several "
+           "frames. Off: history smoothing only.");
+    SectionEnd();
+    ImGui::EndDisabled();
+    if (taa) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("TAA anti-aliases at the output size, without upscaling; the FSR preset comes back "
+                            "when FSR is picked.");
+    }
+}
+
+void DisplayPage() {
+    auto& s = BbSettings::Get();
+    RestartNotice();
+    SectionBegin("FRAME GENERATION");
+    static const char* frame_gens[] = {"Off", "FSR 3 (any GPU)", "DLSS (NVIDIA RTX 40/50)"};
+    const int frame_gen = s.frame_gen;
+    if (RowCombo("Frame generation", frame_gens[frame_gen],
+                 "Frames made between two game frames: 60 FPS on screen becomes 120. Needs Mailbox or Immediate "
+                 "presentation and a monitor that fast. Adds a little input latency; menus and videos are not "
+                 "generated.")) {
+        for (int i = 0; i < BbSettings::FrameGenCount; ++i) {
+            const bool supported = i != BbSettings::FrameGenDlss || s.dlssg_max_multiplier > 1;
+            char label[96];
+            ImGui::BeginDisabled(!supported);
+            if (ImGui::Selectable(NotSupported(supported, frame_gens[i], label, sizeof(label)), i == frame_gen)) {
+                Store(s.frame_gen, i, true);
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::EndCombo();
+    }
+    const int max_multiplier = s.frame_gen == BbSettings::FrameGenDlss ? s.dlssg_max_multiplier.load() : 2;
+    ImGui::BeginDisabled(s.frame_gen == BbSettings::FrameGenOff || max_multiplier <= 2);
+    RowLabel("Multiplier");
+    int multiplier = std::min(s.frame_gen_multiplier.load(), max_multiplier);
+    if (ImGui::SliderInt("##Multiplier", &multiplier, 2, std::max(max_multiplier, 2), "%dx")) {
+        Store(s.frame_gen_multiplier, multiplier, true);
+    }
+    Explain("Frames shown per game frame. More than 2x needs DLSS frame generation on an RTX 50 card.");
+    ImGui::EndDisabled();
+    if (const char* problem = s.frame_gen_problem.load()) {
+        Warn(problem);
+    }
+    SectionEnd();
+
+    SectionBegin("RESOLUTION");
+    static const char* outputs[] = {"1280 x 720", "1920 x 1080", "2560 x 1440", "3840 x 2160"};
+    const int output = s.output_res;
+    if (RowCombo("Output resolution", outputs[output],
+                 BbSettings::FixedRenderSession()
+                     ? "The size of the finished frame and the game's HUD. Applies after a restart."
+                     : "The size of the finished frame and the game's HUD. Changes at the next frame; the upscaler's "
+                       "history starts again (a short pause).")) {
+        for (int i = 0; i < BbSettings::OutputCount; ++i) {
+            if (ImGui::Selectable(outputs[i], i == output)) {
+                Store(s.output_res, i, true);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    static const char* live_modes[] = {"Auto (by GPU)", "Off (faster)", "On"};
+    const int live = s.live_resolution + 1;
+    if (RowCombo("Live resolution changes", live_modes[live],
+                 "On: resolution and preset change without a restart, but post-processing stays at 1080p (slower "
+                 "on the Steam Deck and older GPUs). Off: everything renders at the preset's size. Auto turns it on "
+                 "for strong GPUs. Applies after a restart.")) {
+        for (int i = 0; i < 3; ++i) {
+            if (ImGui::Selectable(live_modes[i], i == live)) {
+                Store(s.live_resolution, i - 1, true);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    SectionEnd();
+
+    SectionBegin("ON SCREEN");
+    Toggle("FPS counter", s.show_fps, "Frames per second in the top corner while you play.");
+    SectionEnd();
+}
+
+void AdvancedPage() {
+    auto& s = BbSettings::Get();
+    RestartNotice();
+    const bool upscaler_on = s.upscaler != BbSettings::UpscalerOff;
+    const bool taa = s.upscaler == BbSettings::UpscalerTaa;
+    if (!upscaler_on) {
+        ImGui::TextDisabled("These need an upscaler (Picture page).");
+    }
+    ImGui::BeginDisabled(!upscaler_on);
+    ImGui::BeginDisabled(taa);
+    SectionBegin("REACTIVE MASK");
+    Toggle("Reactive mask", s.reactive,
+           "Marks transparent effects (particles, haze) so the upscaler relies less on old frames: fewer trails "
+           "behind effects, a little shimmer under them.");
+    ImGui::BeginDisabled(!s.reactive);
+    SliderRow("Scale", s.reactive_scale, 0.0f, 4.0f, "How strongly effects are marked.");
+    SliderRow("Threshold", s.reactive_threshold, 0.0f, 1.0f, "How visible an effect must be before it is marked.");
+    SliderRow("Maximum", s.reactive_max, 0.0f, 1.0f, "The most any pixel is marked.");
+    bool show_mask = s.debug_view == BbSettings::DebugReactive;
+    if (ToggleSwitch("Show the mask", show_mask, "Debug view: the mask instead of the picture.")) {
+        s.debug_view = show_mask ? BbSettings::DebugReactive : BbSettings::DebugNone;
+    }
+    ImGui::EndDisabled();
+    SectionEnd();
+    ImGui::EndDisabled();
+
+    SectionBegin("MOTION VECTORS");
+    Toggle("Character motion vectors", s.object_motion,
+           "Exact motion for animated objects: clothing and weapons break up less in motion. Applies after a "
+           "restart.");
+    bool show_motion = s.debug_view == BbSettings::DebugMotion;
+    if (ToggleSwitch("Show motion vectors", show_motion,
+                     "Debug view. Red/green: horizontal/vertical motion (8 pixels = full). Blue: the pixel has an "
+                     "exact object vector. A moving object with neither is treated as still, which causes trails.")) {
+        s.debug_view = show_motion ? BbSettings::DebugMotion : BbSettings::DebugNone;
+    }
+    SectionEnd();
+    ImGui::EndDisabled();
+}
+
+// The Saves page: the running game's campaign saves (bbport_saves.h), one card each. Re-read once a second.
 void SavesPage() {
     static std::vector<BbSaves::GameSave> games;
     static std::string problem, message;
@@ -298,69 +669,82 @@ void SavesPage() {
     }
     if (games.empty()) {
         ImGui::TextDisabled("No saves yet: they appear after the game's first autosave.");
-    } else if (ImGui::BeginTable("##saves", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
-                                                  ImGuiTableFlags_SizingFixedFit)) {
-        ImGui::TableSetupColumn("Save");
-        ImGui::TableSetupColumn("Where", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Saved");
-        ImGui::TableSetupColumn("");
-        ImGui::TableHeadersRow();
-        for (const BbSaves::GameSave& g : games) {
-            ImGui::PushID(g.digit);
+    }
+    for (const BbSaves::GameSave& g : games) {
+        char id[32];
+        std::snprintf(id, sizeof(id), "##save%d", g.digit);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * K(), 12.0f * K()));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f * K());
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, Hex(g.in_play ? theme_card_hi : theme_card, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_Border, Hex(g.in_play ? theme_gold_dim : theme_line));
+        ImGui::BeginChild(id, ImVec2(0.0f, 0.0f),
+                          ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding |
+                              ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+        if (ImGui::BeginTable("##row", 3, ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthFixed, 130.0f * K());
+            ImGui::TableSetupColumn("where", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("load", ImGuiTableColumnFlags_WidthFixed);
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
+            ImGui::PushFont(nullptr, 22.0f);
             ImGui::Text("Game %d", g.digit + 1);
+            ImGui::PopFont();
             if (g.in_play) {
-                ImGui::TextColored(Hex(theme_gold), "in play");
+                Pill("IN PLAY", theme_gold);
             } else if (g.newest) {
-                ImGui::TextDisabled("Continue");
+                Pill("CONTINUE", theme_muted);
             }
             ImGui::TableNextColumn();
             if (g.checkpoint.known) {
-                ImGui::Text("Chapter %d: %s", g.checkpoint.chapter, g.checkpoint.chapter_title);
+                ImGui::Text("Chapter %d  -  %s", g.checkpoint.chapter, g.checkpoint.chapter_title);
                 if (g.checkpoint.number > 0) {
-                    ImGui::TextDisabled("checkpoint %d  %s", g.checkpoint.number, g.checkpoint.name);
+                    ImGui::TextDisabled("Checkpoint %d  -  %s", g.checkpoint.number, g.checkpoint.name);
                 } else {
                     ImGui::TextDisabled("%s", g.checkpoint.name);
                 }
             } else {
-                ImGui::TextDisabled("(place not known)");
+                ImGui::TextDisabled("Place not known");
             }
+            ImGui::TextDisabled("Saved %s", g.date.c_str());
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(g.date.c_str());
-            ImGui::TableNextColumn();
-            if (ImGui::Button("Load")) {
+            if (g.in_play ? ImGui::Button("Load") : PrimaryButton("Load")) {
                 load_digit = g.digit;
                 ImGui::OpenPopup("##load");
             }
-            ImGui::PopID();
+            Explain("Restarts the game into this save (it becomes the one Continue starts).");
+            if (ImGui::BeginPopupModal("##load", nullptr,
+                                       ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+                ImGui::Text("Load Game %d?", load_digit + 1);
+                ImGui::TextDisabled("The game restarts. Play since your last checkpoint is lost.");
+                ImGui::Spacing();
+                if (PrimaryButton("Load and restart")) {
+                    BbSaves::Load(load_digit, message);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) {
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SetItemDefaultFocus();
+                ImGui::EndPopup();
+            }
+            ImGui::EndTable();
         }
-        ImGui::EndTable();
+        ImGui::EndChild();
+        ImGui::Dummy(ImVec2(0.0f, 2.0f * K()));
     }
     ImGui::Spacing();
     if (ImGui::Button("Copy the game in play to a new save")) {
         BbSaves::Copy(message);
         read_at = -10.0;
     }
-    Hint("A second save to come back to later. The game in play stays the one you play and Continue starts.");
+    Explain("A second save to come back to later. The game in play stays the one you play and Continue starts.");
     if (!message.empty()) {
-        ImGui::TextWrapped("%s", message.c_str());
-    }
-    ImGui::TextDisabled("Nothing here writes over or deletes a save.");
-    if (ImGui::BeginPopupModal("##load", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::Text("Load Game %d?", load_digit + 1);
-        ImGui::TextDisabled("The game restarts. Play since your last checkpoint is lost.");
-        ImGui::Spacing();
-        if (ImGui::Button("Load and restart")) {
-            BbSaves::Load(load_digit, message);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SetItemDefaultFocus();
-        ImGui::EndPopup();
+        ImGui::PushTextWrapPos();
+        ImGui::TextColored(Hex(theme_gold_hi), "%s", message.c_str());
+        ImGui::PopTextWrapPos();
     }
 }
 
@@ -385,26 +769,46 @@ void CheckpointsPage(bool& keep_open) {
         return;
     }
     if (BbSaves::Practising()) {
-        ImGui::PushTextWrapPos();
-        ImGui::TextColored(Hex(theme_gold_hi),
-                           "Practice mode: you play on a copy, your own save stays as it was. It ends when the game "
-                           "restarts.");
-        ImGui::PopTextWrapPos();
-        if (ImGui::Button("Keep this progress as a new save")) {
+        NoticeBegin("##practice");
+        if (NoticeLine("Practice mode: you play on a copy and your own save stays as it was, until the game "
+                       "restarts.",
+                       "Keep as a new save")) {
             ImGui::OpenPopup("##keep");
         }
-        Hint("The practice copy, as the game last saved it, becomes a new save. The game restarts into it.");
+        Explain("The practice copy, as the game last saved it, becomes a new save. The game restarts into it.");
+        if (ImGui::BeginPopupModal("##keep", nullptr,
+                                   ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+            ImGui::TextUnformatted("Keep the practice progress as a new save?");
+            ImGui::TextDisabled("The game restarts into it. Your other saves stay as they are.");
+            ImGui::Spacing();
+            if (PrimaryButton("Keep and restart")) {
+                BbSaves::KeepPractice(message);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SetItemDefaultFocus();
+            ImGui::EndPopup();
+        }
+        ImGui::EndChild();
+        ImGui::Dummy(ImVec2(0.0f, 4.0f * K()));
     }
     if (current.known) {
-        ImGui::Text("You are at chapter %d: %s, checkpoint %d", current.chapter, current.chapter_title,
-                    current.number);
+        SectionBegin("YOU ARE HERE");
+        ImGui::PushFont(nullptr, 22.0f);
+        ImGui::Text("Chapter %d  -  %s", current.chapter, current.chapter_title);
+        ImGui::PopFont();
+        ImGui::TextDisabled("Checkpoint %d  -  %s", current.number, current.name);
+        SectionEnd();
     }
     if (!message.empty()) {
-        ImGui::TextColored(Hex(theme_warn), "%s", message.c_str());
+        Warn(message.c_str());
     }
-    ImGui::BeginChild("##chapters", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
-    // One header per chapter, at its first checkpoint: the games' lists go back to an earlier chapter number here
-    // and there (Uncharted 1's chapters 8 to 10), and those checkpoints join their chapter's header.
+    SectionBegin("CHAPTERS");
+    // One entry per chapter, at its first checkpoint: the games' lists go back to an earlier chapter number here and
+    // there (Uncharted 1's chapters 8 to 10), and those checkpoints join their chapter.
     std::vector<int> done;
     for (size_t i = 0; i < list.size(); ++i) {
         const int chapter = list[i].chapter;
@@ -413,32 +817,40 @@ void CheckpointsPage(bool& keep_open) {
         }
         done.push_back(chapter);
         char header[160];
-        std::snprintf(header, sizeof(header), "Chapter %d: %s##ch%d", chapter, list[i].chapter_title, chapter);
+        std::snprintf(header, sizeof(header), "Chapter %d  -  %s##ch%d", chapter, list[i].chapter_title, chapter);
         if (current.known && current.chapter == chapter) {
             ImGui::SetNextItemOpen(true, ImGuiCond_Appearing);
         }
-        if (ImGui::TreeNode(header)) {
+        if (ImGui::TreeNodeEx(header, ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding)) {
             for (size_t k = i; k < list.size(); ++k) {
                 const BbSaves::Checkpoint& c = list[k];
                 if (c.chapter != chapter) {
                     continue;
                 }
                 char label[160];
-                std::snprintf(label, sizeof(label), "%3d  %s##cp%u", c.number, c.name, c.task);
+                std::snprintf(label, sizeof(label), "%3d    %s##cp%u", c.number, c.name, c.task);
                 const bool here = current.known && current.task == c.task;
+                if (here) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, Hex(theme_gold_hi));
+                }
                 if (ImGui::Selectable(label, here)) {
                     target = c;
                     ImGui::OpenPopup("##jump");
                 }
+                if (here) {
+                    ImGui::PopStyleColor();
+                }
+                Explain(here ? "Where your save is now. Picking it starts this checkpoint again."
+                             : "Jump here. The first jump starts practice mode: your own save stays as it is.");
             }
             if (ImGui::BeginPopupModal("##jump", nullptr,
                                        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-                ImGui::Text("Jump to checkpoint %d (%s)?", target.number, target.name);
+                ImGui::Text("Jump to checkpoint %d  -  %s?", target.number, target.name);
                 if (!BbSaves::Practising()) {
                     ImGui::TextDisabled("Practice mode starts: your own save stays as it is now.");
                 }
                 ImGui::Spacing();
-                if (ImGui::Button("Jump")) {
+                if (PrimaryButton("Jump")) {
                     if (BbSaves::Jump(target, message)) {
                         message.clear();
                         keep_open = false;
@@ -455,312 +867,164 @@ void CheckpointsPage(bool& keep_open) {
             ImGui::TreePop();
         }
     }
-    ImGui::EndChild();
-    if (ImGui::BeginPopupModal("##keep", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::TextUnformatted("Keep the practice progress as a new save?");
-        ImGui::TextDisabled("The game restarts into it. Your other saves stay as they are.");
-        ImGui::Spacing();
-        if (ImGui::Button("Keep and restart")) {
-            BbSaves::KeepPractice(message);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SetItemDefaultFocus();
-        ImGui::EndPopup();
+    SectionEnd();
+}
+
+// A sidebar entry: a gold bar and a lighter row on the page shown.
+bool NavItem(const char* label, bool selected) {
+    const float h = 46.0f * K();
+    const float w = ImGui::GetContentRegionAvail().x;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    char id[64];
+    std::snprintf(id, sizeof(id), "##nav %s", label);
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(w, h));
+    const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (selected) {
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(Hex(theme_card_hi)), 8.0f * K());
+        dl->AddRectFilled(ImVec2(p.x, p.y + 11.0f * K()), ImVec2(p.x + 4.0f * K(), p.y + h - 11.0f * K()),
+                          ImGui::GetColorU32(Hex(theme_gold)), 2.0f * K());
+    } else if (hot) {
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(Hex(theme_button, 0.8f)), 8.0f * K());
     }
+    const float size = ImGui::GetFontSize() * 1.08f;
+    dl->AddText(nullptr, size, ImVec2(p.x + 20.0f * K(), p.y + (h - size) * 0.5f),
+                ImGui::GetColorU32(Hex(selected ? theme_gold_hi : hot ? theme_text : theme_muted)), label);
+    return pressed;
 }
 
 void Menu() {
-    auto& s = BbSettings::Get();
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 40.0f * base_scale,
-                                   viewport->WorkPos.y + 40.0f * base_scale),
-                            ImGuiCond_Appearing);
-    // One size for every page (the longest, Checkpoints and Picture, scroll inside it).
-    ImGui::SetNextWindowSize(ImVec2(720.0f * base_scale, 640.0f * base_scale), ImGuiCond_Appearing);
+    const float k = K();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    // The game dims behind the menu.
+    ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
+                                                  IM_COL32(0, 0, 0, 150));
+    const ImVec2 size(std::min(1120.0f * k, vp->WorkSize.x * 0.94f), std::min(740.0f * k, vp->WorkSize.y * 0.92f));
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f * k);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, Hex(theme_bg, 0.97f));
     bool keep_open = true;
-    if (!ImGui::Begin("Uncharted — menu  (Insert / L3+R3)", &keep_open,
-                      ImGuiWindowFlags_NoCollapse)) {
+    const bool shown = ImGui::Begin("##menu", nullptr,
+                                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (!shown) {
         ImGui::End();
         return;
     }
-    ImGui::Text("%.0f FPS  (%.1f ms)", frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f,
-                frame_ms_avg);
 
-    // Pages (tabs): Picture (the upscaler and its quality), Display (frame generation, output size, what is shown
-    // on screen), Advanced (the upscaler's fine controls and debug views).
-    if (ImGui::BeginTabBar("##pages")) {
-        if (ImGui::BeginTabItem("Picture", nullptr, TabFlags("Picture"))) {
-            ImGui::SeparatorText("Temporal upscaler");
-            static const char* upscalers[] = {"Off", "FSR 3.1", "FSR 4 (INT8)", "FSR 4.1.1 (INT8)",
-                                             "TAA (native anti-aliasing)", "DLSS (NVIDIA RTX)", "XeSS (Intel)"};
-            int upscaler = s.upscaler;
-            if (ImGui::BeginCombo("Upscaler", upscalers[upscaler])) {
-                for (int i = 0; i < BbSettings::UpscalerCount; ++i) {
-                    const bool supported = i == BbSettings::UpscalerFsr4 ? s.fsr4_supported.load()
-                        : i == BbSettings::UpscalerFsr411 ? s.fsr411_supported.load()
-                        : i == BbSettings::UpscalerDlss   ? s.dlss_supported.load()
-                        : i == BbSettings::UpscalerXess   ? s.xess_supported.load() : true;
-                    ImGui::BeginDisabled(!supported);
-                    if (ImGui::Selectable(upscalers[i], i == upscaler)) {
-                        Store(s.upscaler, i, true);
-                    }
-                    ImGui::EndDisabled();
-                    if (!supported) {
-                        ImGui::SameLine();
-                        ImGui::TextDisabled("— not supported by this GPU");
-                    }
-                }
-                ImGui::EndCombo();
+    enum { PagePicture, PageDisplay, PageSaves, PageCheckpoints, PageAdvanced, PageCount };
+    static const char* names[PageCount] = {"Picture", "Display", "Saves", "Checkpoints", "Advanced"};
+    static const char* about[PageCount] = {
+        "Upscaler, quality preset and sharpness. Changes show at once unless a note says otherwise.",
+        "Frame generation, output resolution and what is shown on screen.",
+        "Your saves for this game. Load restarts the game into one; nothing here writes over or deletes a save.",
+        "Jump to any checkpoint you like. Jumps play on a practice copy until the game restarts.",
+        "Fine controls for the upscaler, and debug views."};
+    static int page = PagePicture;
+    if (test_page) {
+        for (int i = 0; i < PageCount; ++i) {
+            if (!std::strcmp(test_page, names[i])) {
+                page = i;
             }
-            if (const char* problem = s.dlss_problem.load(); problem && upscaler == BbSettings::UpscalerDlss) {
-                ImGui::TextColored(Hex(theme_warn), "DLSS: %s", problem);
-            }
-            if (const char* problem = s.xess_problem.load(); problem && upscaler == BbSettings::UpscalerXess) {
-                ImGui::TextColored(Hex(theme_warn), "XeSS: %s", problem);
-            }
-            if (const char* problem = s.fsr4_problem.load()) {
-                ImGui::PushTextWrapPos();
-                ImGui::TextColored(Hex(theme_warn), "FSR 4 unavailable: %s", problem);
-                if (!BbSettings::IsFsr4(s.upscaler))
-                    ImGui::TextUnformatted("The mode selected above is active. FSR 4 can be selected again.");
-                ImGui::PopTextWrapPos();
-            }
-            if (BbSettings::IsFsr4(s.upscaler)) {
-                if (s.upscaler == BbSettings::UpscalerFsr411) {
-                    Hint("FSR 4.1.1 in INT8 mode: the model from AMD's 4.1.1 DLL, reproduced in Vulkan "
-                         "(output matches the DLL). One model for Native..Performance and a separate one "
-                         "for Ultra Performance. Assets: tools/fsr4cap/build_assets.sh (needs the DLLs and Proton).");
-                } else {
-                    Hint("FSR 4 in INT8 mode (the v07 model from the AMD FidelityFX SDK sources). Higher quality "
-                         "than FSR 3.1, but a heavier pass. Changing the preset rebuilds the model (a short "
-                         "pause). Assets: tools/fetch_fsr4_assets.sh.");
-                }
-                Checkbox("FSR 4: auto exposure", s.fsr4_auto_exposure);
-                Checkbox("FSR 4: invert jitter sign", s.fsr4_invert_jitter);
-                Hint("Checks for ghosting: the FSR 4 network normalizes color by exposure and uses it to decide "
-                     "when to discard previous frames. Changes apply immediately, without a restart.");
-            }
-            const bool upscaler_on = s.upscaler != BbSettings::UpscalerOff;
-            const bool taa = s.upscaler == BbSettings::UpscalerTaa;
-            ImGui::BeginDisabled(!upscaler_on);
-            ImGui::BeginDisabled(taa);
-            int preset = taa ? BbSettings::NativeAA : s.preset.load();
-            char preset_label[64];
-            std::snprintf(preset_label, sizeof(preset_label), "%s (x%.1f)", BbSettings::PresetName(preset),
-                          BbSettings::PresetScale(preset));
-            if (ImGui::BeginCombo("Preset", preset_label)) {
-                for (int i = 0; i < BbSettings::PresetCount; ++i) {
-                    char label[64];
-                    const float scale = BbSettings::PresetScale(i);
-                    const int output = s.output_res;
-                    std::snprintf(label, sizeof(label), "%s (x%.1f, render %dx%d)",
-                                  BbSettings::PresetName(i), scale,
-                                  int(std::lround(BbSettings::OutputWidths[output] / scale / 2) * 2),
-                                  int(std::lround(BbSettings::OutputHeights[output] / scale / 2) * 2));
-                    if (ImGui::Selectable(label, i == preset)) {
-                        Store(s.preset, i, true);
-                    }
-                }
-                ImGui::EndCombo();
-            }
-            ImGui::EndDisabled();
-            if (taa) {
-                ImGui::TextWrapped("TAA anti-aliases the scene at the output resolution, without an FSR model or upscaling. "
-                                   "The saved FSR preset comes back when FSR is selected.");
-            }
-            ImGui::Text("Active scene render: %d x %d", s.active_render_width.load(),
-                        s.active_render_height.load());
-            if (BbSettings::FixedRenderSession()) {
-                ImGui::Text("Preset at startup: %s", BbSettings::PresetName(s.startup_preset));
-                if (const char* automatic = std::getenv("BB_AUTO_RENDER_RES");
-                    automatic && automatic[0] == '1') {
-                    Hint("With an output other than 1080p the whole game renders at the preset's size (a startup "
-                         "patch): fastest on the Steam Deck and weaker GPUs. Preset or output resolution "
-                         "changes need a restart. The \"Live resolution changes\" option below allows "
-                         "changes without a restart (post-processing then stays at 1080p, slower).");
-                } else {
-                    Hint("BB_RENDER_RES fixes the scene size at startup. Remove that variable to change "
-                         "resolution and presets without restarting the game.");
-                }
-            } else {
-                Hint("Native AA: FSR works as anti-aliasing. The other presets lower the scene's render "
-                     "resolution relative to the output. The UI is drawn at the output resolution. "
-                     "The preset applies from the next frame, without restarting the game.");
-            }
-            Checkbox("Sharpening (RCAS)", s.sharpen);
-            ImGui::BeginDisabled(!s.sharpen);
-            Slider("Sharpening strength", s.sharpness, 0.0f, 2.0f);
-            Hint("Up to 1: the upscaler's own sharpening (RCAS). Above 1 an extra RCAS pass is added. "
-                 "Ctrl+click the slider to type an exact value.");
-            ImGui::EndDisabled();
-            Checkbox("Sub-pixel jitter", s.jitter);
-            Hint("Each frame the scene shifts by a fraction of a pixel, and the upscaler gathers more "
-                 "detail from several frames. Without it you only get history-based smoothing.");
-
-            ImGui::EndDisabled(); // upscaler off
-            ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Display", nullptr, TabFlags("Display"))) {
-            ImGui::SeparatorText("Frame generation");
-            static const char* frame_gens[] = {"Off", "FSR 3 (any GPU)",
-                                               "DLSS (NVIDIA RTX 40/50)"};
-            const int frame_gen = s.frame_gen;
-            if (ImGui::BeginCombo("Frame generation", frame_gens[frame_gen])) {
-                for (int i = 0; i < BbSettings::FrameGenCount; ++i) {
-                    const bool supported = i != BbSettings::FrameGenDlss || s.dlssg_max_multiplier > 1;
-                    ImGui::BeginDisabled(!supported);
-                    if (ImGui::Selectable(frame_gens[i], i == frame_gen)) {
-                        Store(s.frame_gen, i, true);
-                    }
-                    ImGui::EndDisabled();
-                    if (!supported) {
-                        ImGui::SameLine();
-                        ImGui::TextDisabled("— not supported by this GPU");
-                    }
-                }
-                ImGui::EndCombo();
-            }
-            Hint("Frames between two game frames: 60 FPS on screen becomes 120. Needs Mailbox or "
-                 "Immediate presentation and a monitor with that refresh rate. Adds a little input "
-                 "latency. Menus and videos are not generated.");
-            const int max_multiplier = s.frame_gen == BbSettings::FrameGenDlss ? s.dlssg_max_multiplier.load() : 2;
-            ImGui::BeginDisabled(s.frame_gen == BbSettings::FrameGenOff || max_multiplier <= 2);
-            int multiplier = std::min(s.frame_gen_multiplier.load(), max_multiplier);
-            if (ImGui::SliderInt("Multiplier", &multiplier, 2, std::max(max_multiplier, 2), "%dx")) {
-                Store(s.frame_gen_multiplier, multiplier, true);
-            }
-            ImGui::EndDisabled();
-            if (const char* problem = s.frame_gen_problem.load()) {
-                ImGui::TextColored(Hex(theme_warn), "%s", problem);
-            }
-
-            ImGui::SeparatorText("Output resolution");
-            static const char* outputs[] = {"1280 x 720", "1920 x 1080", "2560 x 1440", "3840 x 2160"};
-            int output = s.output_res;
-            if (ImGui::BeginCombo("Output resolution", outputs[output])) {
-                for (int i = 0; i < BbSettings::OutputCount; ++i) {
-                    if (ImGui::Selectable(outputs[i], i == output)) {
-                        Store(s.output_res, i, true);
-                    }
-                }
-                ImGui::EndCombo();
-            }
-            if (BbSettings::FixedRenderSession()) {
-                Hint("Size of the finished frame and the UI. The preset sets the scene size relative to "
-                     "the output: 4K Performance = 1920x1080. Applies after restarting the game.");
-            } else {
-                Hint("The size of the finished frame and UI changes at the next frame boundary. "
-                     "The preset sets the scene size relative to the output: 4K Performance = 1920x1080. "
-                     "Changing it resets FSR's history and may cause a short pause.");
-            }
-            static const char* live_modes[] = {"Auto (by GPU)", "Off (faster)", "On"};
-            int live = s.live_resolution + 1;
-            if (ImGui::BeginCombo("Live resolution changes", live_modes[live])) {
-                for (int i = 0; i < 3; ++i) {
-                    if (ImGui::Selectable(live_modes[i], i == live)) {
-                        Store(s.live_resolution, i - 1, true);
-                    }
-                }
-                ImGui::EndCombo();
-            }
-            Hint("On: output resolution and preset change without a restart, but the game's post-processing "
-                 "stays at 1080p, noticeably slower on the Steam Deck and older GPUs. "
-                 "Off: everything renders at the preset's size, changes need a restart. Auto turns "
-                 "it on for strong discrete GPUs. Applies after restarting the game.");
-            // No game-effect, cheat or model-detail toggles here: those were Bloodborne patches
-            // (scripts/patches.py, patches/Bloodborne.xml), which the Uncharted launch never applies.
-            bool restart = s.object_motion != s.startup_object_motion ||
-                           s.live_resolution != s.startup_live_resolution ||
-                           BbSettings::ResolutionNeedsRestart();
-            if (restart) {
-                ImGui::TextColored(Hex(theme_gold_hi),
-                                   "Changes apply after restarting the game");
-                if (ImGui::Button("Apply and restart the game")) {
-                    BbSettings::Save();
-                    runtime_restart();
-                }
-            }
-
-            ImGui::SeparatorText("On screen");
-            Checkbox("FPS counter in the corner", s.show_fps);
-
-            ImGui::EndTabItem();
+        test_page = nullptr;
+    }
+    // L1/R1 (Page Up/Down) change page and Circle (Escape) closes, unless a list or question is open: those keys
+    // close it first (last frame's state, as this frame's key handling may already have closed it).
+    static bool popup_last = false;
+    if (!popup_last) {
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) {
+            page = (page + PageCount - 1) % PageCount;
         }
-        if (ImGui::BeginTabItem("Saves", nullptr, TabFlags("Saves"))) {
-            SavesPage();
-            ImGui::EndTabItem();
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) {
+            page = (page + 1) % PageCount;
         }
-        if (ImGui::BeginTabItem("Checkpoints", nullptr, TabFlags("Checkpoints"))) {
-            CheckpointsPage(keep_open);
-            ImGui::EndTabItem();
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            keep_open = false;
         }
-        if (ImGui::BeginTabItem("Advanced", nullptr, TabFlags("Advanced"))) {
-            const bool upscaler_on = s.upscaler != BbSettings::UpscalerOff;
-            const bool taa = s.upscaler == BbSettings::UpscalerTaa;
-            if (!upscaler_on) {
-                ImGui::TextDisabled("These need an upscaler (Picture page).");
-            }
-            ImGui::BeginDisabled(!upscaler_on);
-            ImGui::SeparatorText("Reactive mask");
-            ImGui::BeginDisabled(taa);
-            Checkbox("Enable mask", s.reactive);
-            Hint("Marks transparent effects (particles, haze) so the upscaler relies less on previous "
-                 "frames. Fewer trails behind effects, but shimmer returns underneath them.");
-            ImGui::BeginDisabled(!s.reactive);
-            Slider("Scale", s.reactive_scale, 0.0f, 4.0f);
-            Slider("Threshold", s.reactive_threshold, 0.0f, 1.0f);
-            Slider("Maximum", s.reactive_max, 0.0f, 1.0f);
-            bool show_mask = s.debug_view == BbSettings::DebugReactive;
-            if (ImGui::Checkbox("Show mask (debug)", &show_mask)) {
-                s.debug_view = show_mask ? BbSettings::DebugReactive : BbSettings::DebugNone;
-            }
-            ImGui::EndDisabled();
-            ImGui::EndDisabled();
-            Checkbox("Character motion vectors", s.object_motion);
-            Hint("Exact vectors for animated objects: clothing and weapons break up less in motion. "
-                 "A static scene gets no extra pass. "
-                 "The change applies after restarting the game.");
-            bool show_motion = s.debug_view == BbSettings::DebugMotion;
-            if (ImGui::Checkbox("Show motion vectors (debug)", &show_motion)) {
-                s.debug_view = show_motion ? BbSettings::DebugMotion : BbSettings::DebugNone;
-            }
-            Hint("Red/green: horizontal/vertical motion (8 pixels = full brightness). "
-                 "Blue: the pixel got an exact object vector, not just camera motion. "
-                 "A moving object with neither blue nor red/green is treated by the upscaler "
-                 "as still, which causes trails.");
-            ImGui::EndDisabled(); // upscaler off
-
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Close")) {
+    // Header: the name, the frame rate and a close button.
+    const ImVec2 wp = ImGui::GetWindowPos();
+    const float header_h = 68.0f * k;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float brand = 28.0f * k;
+    dl->AddText(nullptr, brand, ImVec2(wp.x + 28.0f * k, wp.y + (header_h - brand) * 0.5f),
+                ImGui::GetColorU32(Hex(theme_gold)), "UNCHARTED");
+    const float brand_w = ImGui::GetFont()->CalcTextSizeA(brand, FLT_MAX, 0.0f, "UNCHARTED").x;
+    const float small = ImGui::GetFontSize();
+    dl->AddText(nullptr, small,
+                ImVec2(wp.x + 28.0f * k + brand_w + 14.0f * k, wp.y + (header_h - small) * 0.5f + 2.0f * k),
+                ImGui::GetColorU32(Hex(theme_muted)), "PAUSE MENU");
+    char fps[32];
+    std::snprintf(fps, sizeof(fps), "%.0f FPS", frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f);
+    const float close = 34.0f * k;
+    const float fps_w = ImGui::CalcTextSize(fps).x;
+    dl->AddText(ImVec2(wp.x + size.x - 28.0f * k - close - 18.0f * k - fps_w, wp.y + (header_h - small) * 0.5f),
+                ImGui::GetColorU32(Hex(theme_muted)), fps);
+    ImGui::SetCursorPos(ImVec2(size.x - 24.0f * k - close, (header_h - close) * 0.5f));
+    if (ImGui::InvisibleButton("##close", ImVec2(close, close))) {
         keep_open = false;
     }
-    ImGui::SameLine();
+    {
+        const ImVec2 c = ImGui::GetItemRectMin();
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+        if (hot) {
+            dl->AddRectFilled(c, ImVec2(c.x + close, c.y + close), ImGui::GetColorU32(Hex(theme_button)), 8.0f * k);
+        }
+        const float m = close * 0.32f;
+        const ImU32 col = ImGui::GetColorU32(Hex(hot ? theme_gold_hi : theme_muted));
+        dl->AddLine(ImVec2(c.x + m, c.y + m), ImVec2(c.x + close - m, c.y + close - m), col, 2.0f * k);
+        dl->AddLine(ImVec2(c.x + close - m, c.y + m), ImVec2(c.x + m, c.y + close - m), col, 2.0f * k);
+    }
+    dl->AddLine(ImVec2(wp.x, wp.y + header_h), ImVec2(wp.x + size.x, wp.y + header_h),
+                ImGui::GetColorU32(Hex(theme_line)));
+
+    // Sidebar: the pages, then Resume and Quit at the bottom.
+    const float nav_w = 236.0f * k;
+    ImGui::SetCursorPos(ImVec2(0.0f, header_h + 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Hex(theme_panel, 0.9f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * k, 18.0f * k));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * k, 4.0f * k));
+    ImGui::BeginChild("##nav", ImVec2(nav_w, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleColor();
+    for (int i = 0; i < PageCount; ++i) {
+        if (NavItem(names[i], i == page)) {
+            page = i;
+        }
+        if (i == page) {
+            ImGui::SetItemDefaultFocus();
+        }
+    }
+    const float button_h = ImGui::GetFrameHeight() * 1.25f;
+    const float bottom =
+        button_h * 2.0f + ImGui::GetStyle().ItemSpacing.y * 3.0f + ImGui::GetTextLineHeight() + 18.0f * k;
+    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - bottom);
+    ImGui::TextDisabled("L1 / R1   change page");
+    if (PrimaryButton("Resume", ImVec2(-FLT_MIN, button_h))) {
+        keep_open = false;
+    }
     const QuitText& q = Quitting();
     ImGui::BeginDisabled(quitting);
-    if (ImGui::Button(quitting ? q.quitting : q.button)) {
+    if (ImGui::Button(quitting ? q.quitting : q.button, ImVec2(-FLT_MIN, button_h))) {
         ImGui::OpenPopup("##quit");
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::TextDisabled("Settings are saved to bbport.ini");
+    ImGui::PopStyleVar(2);
     // The confirmation: mouse, keyboard or controller (D-pad, Cross); Cancel has the focus.
-    if (ImGui::BeginPopupModal("##quit", nullptr,
-                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+    if (ImGui::BeginPopupModal("##quit", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
         ImGui::TextUnformatted(q.title);
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
         ImGui::TextDisabled("%s", q.body);
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
-        if (ImGui::Button(q.quit)) {
+        if (PrimaryButton(q.quit)) {
             if (dirty) {
                 dirty = false;
                 BbSettings::Save();
@@ -775,6 +1039,63 @@ void Menu() {
         ImGui::SetItemDefaultFocus();
         ImGui::EndPopup();
     }
+    ImGui::EndChild();
+    dl->AddLine(ImVec2(wp.x + nav_w, wp.y + header_h), ImVec2(wp.x + nav_w, wp.y + size.y),
+                ImGui::GetColorU32(Hex(theme_line)));
+
+    // The page: its title and what it is for, the settings (scrolling), and the footer explaining the one in focus.
+    ImGui::SameLine(0.0f, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32.0f * k, 22.0f * k));
+    ImGui::BeginChild("##content", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleVar();
+    ImGui::PushFont(nullptr, 30.0f);
+    ImGui::TextUnformatted(names[page]);
+    ImGui::PopFont();
+    ImGui::PushStyleColor(ImGuiCol_Text, Hex(theme_muted));
+    ImGui::PushTextWrapPos();
+    ImGui::TextUnformatted(about[page]);
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f * k));
+    const float footer_h = ImGui::GetTextLineHeightWithSpacing() * 3.0f + 18.0f * k;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::BeginChild("##body", ImVec2(0.0f, -footer_h), ImGuiChildFlags_NavFlattened);
+    ImGui::PopStyleVar();
+    info_next = nullptr;
+    switch (page) {
+    case PagePicture:
+        PicturePage();
+        break;
+    case PageDisplay:
+        DisplayPage();
+        break;
+    case PageSaves:
+        SavesPage();
+        break;
+    case PageCheckpoints:
+        CheckpointsPage(keep_open);
+        break;
+    default:
+        AdvancedPage();
+        break;
+    }
+    ImGui::Dummy(ImVec2(0.0f, 8.0f * k));
+    ImGui::EndChild();
+    const ImVec2 f = ImGui::GetCursorScreenPos();
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(f.x, f.y + 4.0f * k),
+                                        ImVec2(f.x + ImGui::GetContentRegionAvail().x, f.y + 4.0f * k),
+                                        ImGui::GetColorU32(Hex(theme_line)));
+    ImGui::Dummy(ImVec2(0.0f, 10.0f * k));
+    ImGui::PushTextWrapPos();
+    if (info_next) {
+        ImGui::TextUnformatted(info_next);
+    } else {
+        ImGui::TextDisabled("Point at a setting to see what it does. Settings are saved as you change them.");
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    popup_last = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     ImGui::End();
     if (!keep_open) {
         SetOpen(false);
@@ -1050,8 +1371,10 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     style.TabRounding = 5.0f;
     style.ScrollbarRounding = 6.0f;
     style.WindowBorderSize = 1.0f;
-    style.FramePadding = ImVec2(8.0f, 4.0f);
-    style.ItemSpacing = ImVec2(8.0f, 6.0f);
+    style.FramePadding = ImVec2(10.0f, 6.0f);
+    style.ItemSpacing = ImVec2(10.0f, 8.0f);
+    style.GrabMinSize = 14.0f;
+    style.WindowPadding = ImVec2(16.0f, 14.0f);
     style.WindowTitleAlign = ImVec2(0.0f, 0.5f);
     ApplyTheme(style);
 
