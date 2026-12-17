@@ -296,6 +296,40 @@ void PipelineCache::WarmUpThread() {
     Common::SetCurrentThreadName("bb:PipelineWarm");
     BbThreads::MakeBelowNormal();
     auto& db = Storage::DataBase::Instance();
+    // bbport (shaders.pack, Mevlock d8baddea): the first start after the update moves the old cache (one file per
+    // blob, often tens of thousands) into the pack, before anything reads the cache; once, as long as an old start's
+    // reading took. Before the preload's clock starts. What this build stores: a meta's two version fields, a key's
+    // version field, the shader profile (the "device" blob beside it is the GPU tag, which the folder name already is).
+    // Always called: with nothing to move it removes what an earlier move's cleanup left (cut short by an exit).
+    {
+        Storage::DataBase::CacheVersions versions;
+        versions.marker_words = "cache " + std::to_string(Serialization::ShaderBinaryVersion()) + "." +
+                                std::to_string(Serialization::ShaderMetaVersion) + "." +
+                                std::to_string(Serialization::PipelineKeyVersion);
+        versions.current = [this](Storage::BlobType type, const std::vector<u8>& data) {
+            u32 head[2]{};
+            std::memcpy(head, data.data(), std::min(data.size(), sizeof(head)));
+            switch (type) {
+            case Storage::BlobType::ShaderMeta:
+                return data.size() >= 8 && head[0] == Serialization::ShaderMetaVersion &&
+                       head[1] == Serialization::ShaderBinaryVersion();
+            case Storage::BlobType::PipelineKey:
+                return data.size() >= 4 && head[0] == Serialization::PipelineKeyVersion;
+            case Storage::BlobType::ShaderProfile:
+                return data.size() != sizeof(profile) || std::memcmp(data.data(), &profile, sizeof(profile)) == 0;
+            default:
+                return true;
+            }
+        };
+        u32 shown = 0;
+        db.MoveFolderCache(versions, [&shown](u32 done, u32 total) {
+            if (total && done * 10 / total != shown) { // a log line every 10 %
+                shown = done * 10 / total;
+                std::printf("Shader cache: moving into shaders.pack: %u of %u files\n", done, total);
+                std::fflush(stdout);
+            }
+        });
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const auto elapsed_ms = [&] {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
@@ -378,8 +412,7 @@ void PipelineCache::WarmUpThread() {
         pldata.Read(version);
         if (version != Serialization::PipelineKeyVersion) {
             // A key of an older cache layout can never load again: drop it.
-            std::error_code ec;
-            std::filesystem::remove(db.Directory() / (names[i] + ".key"), ec);
+            db.Remove(Storage::BlobType::PipelineKey, names[i]);
             return;
         }
         u32 is_compute{};
@@ -395,8 +428,7 @@ void PipelineCache::WarmUpThread() {
         }
         if (ar.Failed()) {
             // Shorter than a key (Mevlock 9bccde1a): it can never load, dropped as an old layout is.
-            std::error_code ec;
-            std::filesystem::remove(db.Directory() / (names[i] + ".key"), ec);
+            db.Remove(Storage::BlobType::PipelineKey, names[i]);
             return;
         }
         entry.parsed = true;
@@ -604,6 +636,7 @@ void PipelineCache::WarmUpThread() {
 }
 
 void PipelineCache::Sync() {
+    Storage::DataBase::Instance().PrintWriteStats();
     Storage::DataBase::Instance().Close();
 }
 } // namespace Vulkan
