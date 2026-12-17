@@ -35,7 +35,11 @@ Starting
   Defaults: WASD move, mouse look, left button fire (R2), right button aim (L2), Space Cross,
   C Circle, F Square, E Triangle, Q/G L1/R1, Left Shift/V L3/R3, arrows and wheel d-pad,
   Escape/Enter Options, Tab touchpad. The cursor stays in the game window; hold Left Alt to
-  free it. Insert opens the in-game settings menu. Bindings are saved in input.ini.
+  free it. Bindings are saved in input.ini.
+- In-game menu: Insert or L3+R3. Picture and Display settings change while you play; Saves lists
+  your saves (Load restarts into one, Copy makes a second one); Checkpoints jumps to any checkpoint
+  on a practice copy, so your own save stays as it was until you keep it. L1/R1 change page,
+  Circle or Escape closes it.
 - Trophies: the three games' trophy lists are read from sce_sys\trophy\trophy01-03.trp in the game
   folder. A trophy the game awards shows as a notice at the top of the screen and on the launcher's
   Trophies page (BB_TROPHY_POPUP=0 in Advanced -> Environment hides the notice). Earned trophies

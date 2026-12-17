@@ -96,6 +96,9 @@ Lalit Shankar Chowdhury; the job guard for 1.02 games follows BilalReloaded's po
 0.3.16: shader, barrier and CPU fixes from Umar-Qayyum-dev (#697 and his fork); from
 BilalReloaded's port the 2 MB memory views, video memory give-back, readback guard, red zone and
 linked-file fixes; DarkBl4zer's #824, #841, #844 and #859.
+0.3.17: from Mevlock's [dev builds](https://github.com/Mevlock/uncharted_pc-dev) the cutscene freeze
+fix, the one-file shader cache (shaders.pack) with AMD pipeline binaries, the checkpoint jumps and
+their checkpoint list, and many shader, memory and thread fixes; #905 and #906.
 
 Also used: [FSR-Vulkan](https://github.com/FireBurn/FSR-Vulkan) and the AMD FidelityFX SDK (FSR),
 FSR 4 assets from [FireBurn/Q2RTX](https://github.com/FireBurn/Q2RTX), the
