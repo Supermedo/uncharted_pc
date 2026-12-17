@@ -152,6 +152,11 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
     spec.Deserialize(ar);
     info.Deserialize(ar);
 
+    // bbport (Mevlock 9bccde1a): a meta shorter than its fields (Serialization::Archive::Failed): stale,
+    // translated again, never an assert at every start.
+    if (ar.Failed()) {
+        return false;
+    }
     fetch_shader_data = spec.fetch_shader_data;
     return true;
 }
@@ -388,6 +393,12 @@ void PipelineCache::WarmUpThread() {
             entry.gkey.Deserialize(ar);
             entry.gsdata.Deserialize(ar);
         }
+        if (ar.Failed()) {
+            // Shorter than a key (Mevlock 9bccde1a): it can never load, dropped as an old layout is.
+            std::error_code ec;
+            std::filesystem::remove(db.Directory() / (names[i] + ".key"), ec);
+            return;
+        }
         entry.parsed = true;
     });
     const double t_keys = elapsed_ms();
@@ -613,7 +624,7 @@ bool Info::Deserialize(Serialization::Archive& ar) {
     info.Read(this, sizeof(Shader::InfoPersistent));
     info.Read(flattened_ud_buf);
 
-    return srt_info.Deserialize(ar);
+    return srt_info.Deserialize(ar) && !ar.Failed();
 }
 
 void Gcn::FetchShaderData::Serialize(Serialization::Archive& ar) const {
@@ -652,11 +663,18 @@ bool PersistentSrtInfo::Deserialize(Serialization::Archive& ar) {
     srt.Read(this, sizeof(*this));
 
     if (walker_func_size) {
+        // bbport (Mevlock 9bccde1a): the walker's code is copied from the archive: never more than it holds.
+        if (!ar.Has(walker_func_size)) {
+            ar.Fail();
+            walker_func_size = 0;
+            walker_func = nullptr;
+            return false;
+        }
         walker_func = RegisterWalkerCode(ar.CurrPtr(), walker_func_size);
         ar.Advance(walker_func_size);
     }
 
-    return true;
+    return !ar.Failed();
 }
 
 void StageSpecialization::Serialize(Serialization::Archive& ar) const {
@@ -689,6 +707,11 @@ bool StageSpecialization::Deserialize(Serialization::Archive& ar) {
 
     std::string bits{};
     spec.Read(bits);
+    // bbport (Mevlock 9bccde1a): std::bitset throws on any character but 0 and 1 (a damaged meta): failed instead.
+    if (!std::ranges::all_of(bits, [](char c) { return c == '0' || c == '1'; })) {
+        ar.Fail();
+        return false;
+    }
     bitset = std::bitset<MaxStageResources>(bits);
 
     u64 fetch_data_size{};

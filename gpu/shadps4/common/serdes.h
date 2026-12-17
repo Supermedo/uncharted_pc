@@ -3,10 +3,12 @@
 
 #pragma once
 
-#include "common/assert.h"
 #include "common/types.h"
 
+#include <concepts>
 #include <cstddef>
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace Serialization {
@@ -41,10 +43,30 @@ struct Archive {
         return container.data() + offset;
     }
 
+    /// bbport: past the end (a cache blob shorter than its fields say: a writer bug, a layout change without a
+    /// version bump) the archive is marked failed instead of asserting: every caller checks Failed() and drops the
+    /// blob, so one bad blob in the cache can never stop every start.
     void Advance(size_t size) {
-        ASSERT_MSG(offset + size <= container.size(),
-                   "Invalid or corrupted deserialization container/shader cache");
+        if (!Has(size)) {
+            failed = true;
+            offset = u32(container.size());
+            return;
+        }
         offset += size;
+    }
+
+    /// bbport: `size` more bytes can be read (and nothing failed before).
+    [[nodiscard]] bool Has(size_t size) const {
+        return !failed && size <= container.size() - offset;
+    }
+
+    /// bbport: a read went past the end (the values read from then on are zero).
+    [[nodiscard]] bool Failed() const {
+        return failed;
+    }
+
+    void Fail() {
+        failed = true;
     }
 
     std::vector<u8>&& TakeOff() {
@@ -61,6 +83,7 @@ struct Archive {
 
 private:
     u32 offset{};
+    bool failed{};
     std::vector<u8> container{};
 
     friend struct Writer;
@@ -105,8 +128,12 @@ struct Writer {
 struct Reader {
     template <typename T>
     void Read(T* ptr, size_t size) {
-        ASSERT_MSG(ar.offset + size <= ar.container.size(),
-                   "Invalid or corrupted deserialization container/shader cache");
+        if (!ar.Has(size)) {
+            // bbport: a short blob: zeros, and the archive failed (Archive::Advance).
+            std::memset(reinterpret_cast<void*>(ptr), 0, size);
+            ar.Fail();
+            return;
+        }
         std::memcpy(reinterpret_cast<void*>(ptr), ar.CurrPtr(), size);
         ar.Advance(size);
     }
@@ -121,7 +148,13 @@ struct Reader {
     void Read(auto& v) {
         size_t num_elements{};
         Read(num_elements);
-        for (int i = 0; i < num_elements; ++i) {
+        // bbport: every element takes at least a byte: a count over what is left is a damaged blob (not millions
+        // of elements made before the end is found).
+        if (!ar.Has(num_elements)) {
+            ar.Fail();
+            return;
+        }
+        for (size_t i = 0; i < num_elements && !ar.Failed(); ++i) {
             v.emplace_back();
             Read(v.back());
         }
@@ -130,6 +163,10 @@ struct Reader {
     void Read(std::string& s) {
         size_t length{};
         Read(length);
+        if (!ar.Has(length)) {
+            ar.Fail();
+            return;
+        }
         s.resize(length);
         Read(s.data(), length);
     }
