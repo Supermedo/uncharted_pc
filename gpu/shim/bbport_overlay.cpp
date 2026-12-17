@@ -198,6 +198,79 @@ void Hint(const char* text) {
     }
 }
 
+// The launcher's colours (launcher/uncharted_launcher.py: dark brown panels, gold accents, warm white text).
+ImVec4 Hex(uint32_t rgb, float alpha = 1.0f) {
+    return ImVec4(float(rgb >> 16 & 0xff) / 255.0f, float(rgb >> 8 & 0xff) / 255.0f, float(rgb & 0xff) / 255.0f, alpha);
+}
+constexpr uint32_t theme_bg = 0x0d0a07, theme_panel = 0x110d09, theme_surface = 0x15100b, theme_card = 0x1e1710,
+                   theme_card_hi = 0x271e15, theme_line = 0x352a1d, theme_text = 0xf3e9d4, theme_muted = 0x9c8e76,
+                   theme_gold = 0xe2a64a, theme_gold_hi = 0xf4c46e, theme_gold_dim = 0xa5762f, theme_button = 0x2a2117,
+                   theme_button_hi = 0x36291c, theme_track = 0x33281c, theme_warn = 0xe07a4f;
+
+void ApplyTheme(ImGuiStyle& style) {
+    ImVec4* c = style.Colors;
+    c[ImGuiCol_Text] = Hex(theme_text);
+    c[ImGuiCol_TextDisabled] = Hex(theme_muted);
+    c[ImGuiCol_WindowBg] = Hex(theme_bg, 0.95f);
+    c[ImGuiCol_ChildBg] = Hex(theme_panel, 0.85f);
+    c[ImGuiCol_PopupBg] = Hex(theme_surface, 0.98f);
+    c[ImGuiCol_Border] = Hex(theme_line);
+    c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    c[ImGuiCol_FrameBg] = Hex(theme_card);
+    c[ImGuiCol_FrameBgHovered] = Hex(theme_card_hi);
+    c[ImGuiCol_FrameBgActive] = Hex(theme_button_hi);
+    c[ImGuiCol_TitleBg] = Hex(theme_panel);
+    c[ImGuiCol_TitleBgActive] = Hex(theme_surface);
+    c[ImGuiCol_TitleBgCollapsed] = Hex(theme_panel, 0.8f);
+    c[ImGuiCol_MenuBarBg] = Hex(theme_panel);
+    c[ImGuiCol_ScrollbarBg] = Hex(theme_surface, 0.6f);
+    c[ImGuiCol_ScrollbarGrab] = Hex(theme_track);
+    c[ImGuiCol_ScrollbarGrabHovered] = Hex(0x463624);
+    c[ImGuiCol_ScrollbarGrabActive] = Hex(theme_gold_dim);
+    c[ImGuiCol_CheckMark] = Hex(theme_gold);
+    c[ImGuiCol_CheckboxSelectedBg] = Hex(theme_button_hi);
+    c[ImGuiCol_TreeLines] = Hex(theme_line);
+    c[ImGuiCol_DragDropTargetBg] = Hex(theme_gold, 0.15f);
+    c[ImGuiCol_SliderGrab] = Hex(theme_gold_dim);
+    c[ImGuiCol_SliderGrabActive] = Hex(theme_gold);
+    c[ImGuiCol_Button] = Hex(theme_button);
+    c[ImGuiCol_ButtonHovered] = Hex(theme_button_hi);
+    c[ImGuiCol_ButtonActive] = Hex(theme_gold_dim);
+    c[ImGuiCol_Header] = Hex(theme_gold_dim, 0.30f);
+    c[ImGuiCol_HeaderHovered] = Hex(theme_gold, 0.22f);
+    c[ImGuiCol_HeaderActive] = Hex(theme_gold, 0.40f);
+    c[ImGuiCol_Separator] = Hex(theme_line);
+    c[ImGuiCol_SeparatorHovered] = Hex(theme_gold_dim);
+    c[ImGuiCol_SeparatorActive] = Hex(theme_gold);
+    c[ImGuiCol_ResizeGrip] = Hex(theme_gold_dim, 0.25f);
+    c[ImGuiCol_ResizeGripHovered] = Hex(theme_gold, 0.6f);
+    c[ImGuiCol_ResizeGripActive] = Hex(theme_gold, 0.9f);
+    c[ImGuiCol_InputTextCursor] = Hex(theme_gold_hi);
+    c[ImGuiCol_Tab] = Hex(theme_card);
+    c[ImGuiCol_TabHovered] = Hex(theme_button_hi);
+    c[ImGuiCol_TabSelected] = Hex(0x3a2c1c);
+    c[ImGuiCol_TabSelectedOverline] = Hex(theme_gold);
+    c[ImGuiCol_TabDimmed] = Hex(theme_card);
+    c[ImGuiCol_TabDimmedSelected] = Hex(theme_button);
+    c[ImGuiCol_TabDimmedSelectedOverline] = Hex(theme_gold_dim);
+    c[ImGuiCol_PlotLines] = Hex(theme_gold_dim);
+    c[ImGuiCol_PlotLinesHovered] = Hex(theme_gold_hi);
+    c[ImGuiCol_PlotHistogram] = Hex(theme_gold_dim);
+    c[ImGuiCol_PlotHistogramHovered] = Hex(theme_gold_hi);
+    c[ImGuiCol_TableHeaderBg] = Hex(theme_card);
+    c[ImGuiCol_TableBorderStrong] = Hex(theme_line);
+    c[ImGuiCol_TableBorderLight] = Hex(0x261d14);
+    c[ImGuiCol_TableRowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    c[ImGuiCol_TableRowBgAlt] = Hex(theme_text, 0.03f);
+    c[ImGuiCol_TextLink] = Hex(theme_gold_hi);
+    c[ImGuiCol_TextSelectedBg] = Hex(theme_gold, 0.35f);
+    c[ImGuiCol_DragDropTarget] = Hex(theme_gold);
+    c[ImGuiCol_NavCursor] = Hex(theme_gold);
+    c[ImGuiCol_NavWindowingHighlight] = Hex(theme_gold_hi, 0.7f);
+    c[ImGuiCol_NavWindowingDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.4f);
+    c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.5f);
+}
+
 // The page BB_MENU_TEST selects next (test only; MenuTest below).
 const char* test_page = nullptr;
 ImGuiTabItemFlags TabFlags(const char* name) {
@@ -238,7 +311,7 @@ void SavesPage() {
             ImGui::TableNextColumn();
             ImGui::Text("Game %d", g.digit + 1);
             if (g.in_play) {
-                ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.45f, 1.0f), "in play");
+                ImGui::TextColored(Hex(theme_gold), "in play");
             } else if (g.newest) {
                 ImGui::TextDisabled("Continue");
             }
@@ -313,7 +386,7 @@ void CheckpointsPage(bool& keep_open) {
     }
     if (BbSaves::Practising()) {
         ImGui::PushTextWrapPos();
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+        ImGui::TextColored(Hex(theme_gold_hi),
                            "Practice mode: you play on a copy, your own save stays as it was. It ends when the game "
                            "restarts.");
         ImGui::PopTextWrapPos();
@@ -327,7 +400,7 @@ void CheckpointsPage(bool& keep_open) {
                     current.number);
     }
     if (!message.empty()) {
-        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "%s", message.c_str());
+        ImGui::TextColored(Hex(theme_warn), "%s", message.c_str());
     }
     ImGui::BeginChild("##chapters", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
     // One header per chapter, at its first checkpoint: the games' lists go back to an earlier chapter number here
@@ -444,14 +517,14 @@ void Menu() {
                 ImGui::EndCombo();
             }
             if (const char* problem = s.dlss_problem.load(); problem && upscaler == BbSettings::UpscalerDlss) {
-                ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "DLSS: %s", problem);
+                ImGui::TextColored(Hex(theme_warn), "DLSS: %s", problem);
             }
             if (const char* problem = s.xess_problem.load(); problem && upscaler == BbSettings::UpscalerXess) {
-                ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "XeSS: %s", problem);
+                ImGui::TextColored(Hex(theme_warn), "XeSS: %s", problem);
             }
             if (const char* problem = s.fsr4_problem.load()) {
                 ImGui::PushTextWrapPos();
-                ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "FSR 4 unavailable: %s", problem);
+                ImGui::TextColored(Hex(theme_warn), "FSR 4 unavailable: %s", problem);
                 if (!BbSettings::IsFsr4(s.upscaler))
                     ImGui::TextUnformatted("The mode selected above is active. FSR 4 can be selected again.");
                 ImGui::PopTextWrapPos();
@@ -562,7 +635,7 @@ void Menu() {
             }
             ImGui::EndDisabled();
             if (const char* problem = s.frame_gen_problem.load()) {
-                ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "%s", problem);
+                ImGui::TextColored(Hex(theme_warn), "%s", problem);
             }
 
             ImGui::SeparatorText("Output resolution");
@@ -604,7 +677,7 @@ void Menu() {
                            s.live_resolution != s.startup_live_resolution ||
                            BbSettings::ResolutionNeedsRestart();
             if (restart) {
-                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                ImGui::TextColored(Hex(theme_gold_hi),
                                    "Changes apply after restarting the game");
                 if (ImGui::Button("Apply and restart the game")) {
                     BbSettings::Save();
@@ -721,7 +794,7 @@ void TextEntryBox() {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing);
-    ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s", text_entry_prompt.c_str());
+    ImGui::TextColored(Hex(theme_gold), "%s", text_entry_prompt.c_str());
     ImGui::Separator();
     ImGui::SetWindowFontScale(1.4f);
     ImGui::Text("%s_", text_entry_text.c_str());
@@ -927,7 +1000,7 @@ void TrophyToast() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * s, 12.0f * s));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * s);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f * s);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.06f, 0.08f, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, Hex(theme_bg, 0.95f));
     ImGui::PushStyleColor(ImGuiCol_Border, colors[grade]);
     ImGui::Begin("##trophy_toast", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
@@ -969,10 +1042,18 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
 
     ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 6.0f;
-    style.FrameRounding = 4.0f;
-    style.GrabRounding = 4.0f;
-    style.Colors[ImGuiCol_WindowBg].w = 0.92f;
+    style.WindowRounding = 8.0f;
+    style.ChildRounding = 6.0f;
+    style.PopupRounding = 6.0f;
+    style.FrameRounding = 5.0f;
+    style.GrabRounding = 5.0f;
+    style.TabRounding = 5.0f;
+    style.ScrollbarRounding = 6.0f;
+    style.WindowBorderSize = 1.0f;
+    style.FramePadding = ImVec2(8.0f, 4.0f);
+    style.ItemSpacing = ImVec2(8.0f, 6.0f);
+    style.WindowTitleAlign = ImVec2(0.0f, 0.5f);
+    ApplyTheme(style);
 
     ImFontConfig font_config;
     font_config.FontDataOwnedByAtlas = false;
