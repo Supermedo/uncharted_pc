@@ -20,6 +20,7 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pipeline_binary.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "bbport_exposure_fix.h"
@@ -377,6 +378,7 @@ void PipelineCache::WarmUpThread() {
             LOG_WARNING(Render,
                         "Pipeline cache isn't compatible with current system: rebuilding it");
             db.Clear();
+            PipelineBinaries::CacheCleared(); // this driver's tag saved again (vk_pipeline_binary.h)
             db.FinishPreload();
             write_profile();
             compatible = false;
@@ -629,6 +631,7 @@ void PipelineCache::WarmUpThread() {
                 num_pipelines.load(), num_total_pipelines, u32(stages.size()), threads, elapsed_ms(),
                 t_keys, t_shaders - t_keys, t_programs - t_shaders, elapsed_ms() - t_programs,
                 t_ready);
+    PipelineBinaries::PrintStats("preload");
     // The driver's cache gets the entries this preload had to compile.
     if (driver_cache_loaded_size != DriverCacheSize()) {
         driver_cache_dirty.fetch_add(1);
@@ -636,6 +639,7 @@ void PipelineCache::WarmUpThread() {
 }
 
 void PipelineCache::Sync() {
+    PipelineBinaries::PrintStats("this session");
     Storage::DataBase::Instance().PrintWriteStats();
     Storage::DataBase::Instance().Close();
 }

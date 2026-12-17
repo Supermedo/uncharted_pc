@@ -33,6 +33,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
+#include "video_core/renderer_vulkan/vk_pipeline_binary.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -371,6 +372,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         auto& db = Storage::DataBase::Instance();
         db.SetDeviceTag(fmt::format("{:04x}-{:04x}", instance.GetVendorID(), instance.GetDeviceID()));
         db.Open();
+        // bbport (Mevlock c7f067c3): the driver's own pipeline binaries in the shader pack (AMD warm start;
+        // vk_pipeline_binary.h): the stored ones are checked against this driver before any pipeline is made.
+        PipelineBinaries::Setup(instance);
         // Not warm until StartWarmUp has run and finished: nothing may select pipelines before.
         warm_done.store(false, std::memory_order_release);
         if (!db.Directory().empty()) {

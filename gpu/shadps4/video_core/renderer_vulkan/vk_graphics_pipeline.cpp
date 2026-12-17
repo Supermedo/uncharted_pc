@@ -11,6 +11,7 @@
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+#include "video_core/renderer_vulkan/vk_pipeline_binary.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -427,10 +428,9 @@ GraphicsPipeline::GraphicsPipeline(
         .layout = *pipeline_layout,
     };
 
-    std::shared_lock cache_use{PipelineCacheUse()};
-    auto [pipeline_result, pipe] =
-        device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
-    cache_use.unlock();
+    // bbport (Mevlock c7f067c3): through the pipeline binaries (vk_pipeline_binary.h; off: in the pipeline cache as
+    // before).
+    auto [pipeline_result, pipe] = PipelineBinaries::CreateGraphics(instance, pipeline_cache, pipeline_info, preloading);
     if (pipeline_result != vk::Result::eSuccess) {
         // bbport (Mevlock, drakolordx7): some drivers refuse a pipeline only because of the
         // pipeline cache (ErrorInitializationFailed on a Radeon RX 9070 XT at start): try once
