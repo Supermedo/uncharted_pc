@@ -18,6 +18,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/bbgpu.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -833,6 +834,42 @@ static unsigned char *u3_cam_lea(unsigned char *image, uint64_t at, unsigned cha
     int32_t d; memcpy(&d,image+at+3,4);
     return image+at+7+d;
 }
+/* Uncharted 1's move offset rotation at high frame rates (BB_U1_MOVE_NORMALIZE=0: off). Its locomotion update
+ * (locoanimcontrol.cpp:735, 1.02 and 1.00 the same code: 0x7558b; its output's copy at 0x7f4a7) asserts that the move
+ * offset's rotation is a unit quaternion (|length - 1| < 0.001) and the game stops on it. At ~200 FPS the rotation of a
+ * frame's tiny step came out just off unit length (the PS4 runs the game at 60). Just before the check the quaternion
+ * (at +0x10 of the move offset, rax) is normalised in place when it is off by more than 0.0005, or made the identity
+ * when it is not finite or ~0: the same rotation, a unit one. The first ones are logged with their length. Hand port of
+ * Mevlock ac57b021. */
+static void u1_move_normalize(uint64_t rax, const char *site) {
+    static int on=-1;
+    if (on<0) { const char *v=getenv("BB_U1_MOVE_NORMALIZE"); on=!(v && v[0]=='0'); }
+    if (!on || !rax) return;
+    float *q=(float *)(uintptr_t)(rax+0x10);
+    const double len=sqrt((double)q[0]*q[0]+(double)q[1]*q[1]+(double)q[2]*q[2]+(double)q[3]*q[3]);
+    if (isfinite(len) && fabs(len-1.0)<0.0005) return;
+    static unsigned fixed;
+    const unsigned n=__atomic_add_fetch(&fixed,1,__ATOMIC_RELAXED);
+    if (n<=4 || (n&(n-1))==0)
+        printf("U1 move offset: a rotation of length %.6f before the unit check (%s): %s [%u so far]\n",len,site,
+               isfinite(len) && len>1e-6 ? "normalised" : "made the identity",n);
+    if (isfinite(len) && len>1e-6) {
+        const float k=(float)(1.0/len);
+        q[0]*=k; q[1]*=k; q[2]*=k; q[3]*=k;
+    } else {
+        q[0]=q[1]=q[2]=0.0f; q[3]=1.0f;
+    }
+}
+static void __attribute__((ms_abi)) u1_move_rotation_anim(uint64_t rdi, uint64_t rsi, uint64_t image_base, uint64_t r14,
+                                                         const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi; (void)image_base; (void)r14;
+    u1_move_normalize(regs->rax,"locomotion update");
+}
+static void __attribute__((ms_abi)) u1_move_rotation_out(uint64_t rdi, uint64_t rsi, uint64_t image_base, uint64_t r14,
+                                                        const RuntimeGuestRegs *regs) {
+    (void)rdi; (void)rsi; (void)image_base; (void)r14;
+    u1_move_normalize(regs->rax,"its output");
+}
 static void __attribute__((ms_abi)) u3_camera_additive(uint64_t rdi, uint64_t rsi, uint64_t image_base, uint64_t r14,
                                                        const RuntimeGuestRegs *regs) {
     (void)rdi; (void)rsi;
@@ -1052,6 +1089,10 @@ static const RuntimeGuestCallback guest_callbacks[]={
       0x0, 5, constant_table_pretouch, NULL},
     /* U3 camera additive fade-out (Mevlock 6685b50c): the removal loop after IsDone, mov ecx,[r13+r14*4];
      * test al,al move to the thunk (the same bytes in 1.02 and 1.00; one match in the EU 1.00 U3 executable). */
+    /* vmovaps xmm0, [rax+0x10]; vmovaps [rbp-0x50 / -0x70], xmm0; lea rdi, [rbp-0x50 / -0x70]; call IsNormal (the
+     * output's code is there twice: the one at 0x7f4a7 by its call) */
+    {"U1 move offset rotation normalised before its check","c5 f8 28 40 10 c5 f8 29 45 b0 48 8d 7d b0 e8",0x0,5,u1_move_rotation_anim,NULL},
+    {"U1 move offset rotation normalised before its check (output)","c5 f8 28 40 10 c5 f8 29 45 90 48 8d 7d 90 e8 46 55 49 00 84 c0",0x0,5,u1_move_rotation_out,NULL},
     {"U3 camera additive fade-out",
       "43 8b 4c b5 00 84 c0 74 73",
       0x0, 7, u3_camera_additive, NULL},
