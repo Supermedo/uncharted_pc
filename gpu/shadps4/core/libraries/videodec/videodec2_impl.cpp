@@ -366,6 +366,7 @@ AVFrame* VdecDecoder::FitToDisplay(AVFrame* frame) {
         }
         m_fit_src_w = frame->width;
         m_fit_src_h = frame->height;
+        sws_freeContext(m_fit_context);
         m_fit_context = nullptr;
     }
 
