@@ -905,6 +905,14 @@ static void __attribute__((ms_abi)) u3_camera_additive(uint64_t rdi, uint64_t rs
 }
 
 static const RuntimeGuestCallback guest_callbacks[]={
+    /* Checkpoint jumps (runtime_checkpoint.c, Mevlock's): the menu manager's per-frame update, where the Dev Menu runs
+     * its task jumps; each release's own address (the prologue is not unique in the image), its bytes checked. */
+    {"U1 checkpoint jumps (EU)","@e8f60 55 48 89 e5 41 57 41 56 41 54 53 48 81 ec 80 00 00 00 49 89 fe 4c 8b 3d",0x0,21,runtime_checkpoint_frame_u1_eu,NULL},
+    {"U1 checkpoint jumps (1.02)","@e9050 55 48 89 e5 41 57 41 56 41 54 53 48 81 ec 80 00 00 00 49 89 fe 4c 8b 3d",0x0,21,runtime_checkpoint_frame_u1_us,NULL},
+    {"U2 checkpoint jumps (EU)","@1cd800 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 78 49 89 fe 4c 8b 25",0x0,20,runtime_checkpoint_frame_u2_eu,NULL},
+    {"U2 checkpoint jumps (1.02)","@4b43f0 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec d8 00 00 00 49 89 fd 4c 8b 25",0x0,23,runtime_checkpoint_frame_u2_us,NULL},
+    {"U3 checkpoint jumps (EU)","@6cbdb0 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 78 49 89 ff 48 8d 1d",0x0,20,runtime_checkpoint_frame_eu,NULL},
+    {"U3 checkpoint jumps (1.02)","@103ff10 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec c8 00 00 00 49 89 fe 48 8d 05",0x0,23,runtime_checkpoint_frame_us,NULL},
     /* U1 follow camera, build 100 */
     {"U1 follow camera (mouse)",
       "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec 28 01 00 00 "

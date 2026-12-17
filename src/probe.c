@@ -807,9 +807,20 @@ static unsigned char *near_image_memory(size_t size) {
 }
 /* Finds `pattern` (hex bytes, "??" = any byte) in the executable segments: returns the number of
  * matches and the first one (an image offset) in *found; the pattern length goes to *length. */
+/* "@<hex offset> <bytes>": the bytes checked at that offset only (one release's known address, for code whose first
+ * bytes are not unique in the image); a plain pattern is searched for in the whole code. */
 static size_t find_pattern(Segment *segments, uint64_t ns, const char *pattern, uint64_t *found, size_t *length) {
     unsigned char bytes[256], mask[256];
     size_t n=0, matches=0, first=0;
+    uint64_t at=0;
+    int fixed=0;
+    if (pattern[0]=='@') {
+        char *end;
+        at=strtoull(pattern+1,&end,16);
+        if (*end!=' ') return 0;
+        pattern=end;
+        fixed=1;
+    }
     for (const char *p=pattern;*p;) {
         if (*p==' ') { ++p; continue; }
         if (n==sizeof(bytes) || !p[1]) return 0;
@@ -822,6 +833,15 @@ static size_t find_pattern(Segment *segments, uint64_t ns, const char *pattern, 
     *length=n;
     while (first<n && !mask[first]) ++first;
     if (first==n) return 0;
+    if (fixed) {
+        for (uint64_t s=0;s<ns;++s) {
+            if (!(segments[s].flags&1) || at<segments[s].address || at+n>segments[s].address+segments[s].size) continue;
+            size_t k=0;
+            while (k<n && (!mask[k] || image[at+k]==bytes[k])) ++k;
+            if (k==n) { *found=at; return 1; }
+        }
+        return 0;
+    }
     for (uint64_t s=0;s<ns;++s) {
         if (!(segments[s].flags&1) || segments[s].size<n) continue;
         const unsigned char *code=image+segments[s].address;

@@ -129,4 +129,19 @@ typedef struct {
     const unsigned char *patch;
 } RuntimeGuestCallback;
 const RuntimeGuestCallback *runtime_guest_callbacks(size_t *count);
+/* Checkpoint jumps (runtime_checkpoint.c): a task id asked for, run at the game's next frame. */
+void runtime_checkpoint_request(uint32_t task);
+int runtime_checkpoint_practice(void);
+void runtime_checkpoint_set_practice(int on);
+int runtime_checkpoint_result(void);
+int runtime_checkpoint_available(void);
+int runtime_checkpoint_game(void);
+#define RUNTIME_CHECKPOINT_FRAME(fn) \
+    void __attribute__((ms_abi)) fn(uint64_t rdi, uint64_t rsi, uint64_t image, uint64_t r14, const RuntimeGuestRegs *regs);
+RUNTIME_CHECKPOINT_FRAME(runtime_checkpoint_frame_eu)
+RUNTIME_CHECKPOINT_FRAME(runtime_checkpoint_frame_us)
+RUNTIME_CHECKPOINT_FRAME(runtime_checkpoint_frame_u1_eu)
+RUNTIME_CHECKPOINT_FRAME(runtime_checkpoint_frame_u1_us)
+RUNTIME_CHECKPOINT_FRAME(runtime_checkpoint_frame_u2_eu)
+RUNTIME_CHECKPOINT_FRAME(runtime_checkpoint_frame_u2_us)
 #endif
