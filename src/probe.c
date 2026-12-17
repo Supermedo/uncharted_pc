@@ -930,7 +930,8 @@ static void install_game_callbacks(Segment *segments, uint64_t ns, uint64_t imag
 /* Naughty Dog's string interner (corelib/memory) hashes a string and copies it into a 3 MiB
  * arena. A garbage pointer can make strlen return millions of bytes: FUN_00450890 then asks
  * FUN_004536e0 for that much, gets OOM, and PostAllocate asserts (read ffffffffffffffff).
- * Hook the five whole instructions after strlen in the U1 1.02 build (found by pattern):
+ * Hook the five whole instructions after strlen (found by pattern: the same interner code in U1,
+ * U2 and U3, one match each in the EU 1.00 executables):
  *     test eax,eax ; je skip ; inc eax
  * and clamp implausible lengths (>1 MiB) to zero *before* the inc, so the game takes its own
  * zero-length path. No allocation, no assert; the hash (return value) is unchanged. */
@@ -963,7 +964,7 @@ static void patch_intern_string_length(Segment *segments, uint64_t ns) {
     t[28]=0xe9; d=patch_rel32((uintptr_t)(t+33),(uintptr_t)(t+33)); memcpy(t+29,&d,4);
     t[33]=0xe9; d=patch_rel32((uintptr_t)(t+38),skip_target); memcpy(t+34,&d,4);
     f[0]=0xe9; d=patch_rel32((uintptr_t)(f+5),(uintptr_t)t); memcpy(f+1,&d,4);
-    printf("Callbacks: U1 string intern length clamp at %#" PRIx64 "\n",site);
+    printf("Callbacks: string intern length clamp at %#" PRIx64 "\n",site);
 }
 /* Naughty Dog's FrameBegin (ndlib/render/fg-draw-mgr.cpp) asserts that the frame it recycles,
  * three back, has its GPU end-of-pipe tick (set by the game's EOP interrupt handler). It never
