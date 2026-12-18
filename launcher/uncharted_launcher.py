@@ -210,6 +210,7 @@ APP_DEFAULTS = {'game_dir': '', 'game_dir_u1': '', 'game_dir_u2': '', 'game_dir_
                 'frame_gen_multiplier': '2', 'extra_env': '', 'close_on_play': False,
                 'mouse_look': True, 'mouse_sensitivity': '1.0', 'mouse_invert_y': False,
                 'pad_invert_y': False, 'art_banner': '', 'art_u1': '', 'art_u2': '', 'art_u3': '', 'steam_art': '', 'art_crops': {}, 'shortcut_name': 'Uncharted: The Nathan Drake Collection', 'shortcut_icon': '', 'trophy_game': 'u1', 'pad_vibration': True, 'pad_vibration_strength': '100', 'button_prompts': 'auto', 'key_bindings': {}, 'pad_bindings': {}, 'check_updates': True,
+                'launcher_geometry': '', 'launcher_maximized': False,
                 **{key: 'auto' for key in FIXES},
                 **{f'{game}_infinite_{cheat}': False for game, _t, _s, _e in GAMES for cheat in ('health', 'ammo')}}
 
@@ -292,6 +293,38 @@ def load_json(path, default):
         return json.loads(Path(path).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return default
+
+
+def window_placement(saved, size, minimum, area, desktop=None):
+    """(geometry, minsize) for the launcher window: the saved 'WxH+X+Y' when it still fits on a
+    monitor, else the default size centred; never larger than the work area (a TV at 125% scaling
+    has less room than the default size), so neither the window nor its minimum leaves the screen.
+    size/minimum: (w, h); area: the primary monitor (w, h); desktop: (x, y, w, h) of all monitors."""
+    width, height = area
+    min_w, min_h = min(minimum[0], width), min(minimum[1], height)
+    match = re.fullmatch(r'(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)', str(saved or '').strip())
+    if match:
+        w, h, x, y = (int(v.replace('+-', '-').lstrip('+')) for v in match.groups())
+        dx, dy, dw, dh = desktop or (0, 0, width, height)
+        w, h = max(min_w, min(w, dw)), max(min_h, min(h, dh))
+        # The title bar must be reachable: at least a strip of the window's top on some monitor.
+        if dx - w + 100 <= x <= dx + dw - 100 and dy <= y <= dy + dh - 50:
+            return f'{w}x{h}+{x}+{y}', (min_w, min_h)
+    w, h = max(min_w, min(size[0], width)), max(min_h, min(size[1], height))
+    return f'{w}x{h}+{max(0, (width - w) // 2)}+{max(0, (height - h) // 2)}', (min_w, min_h)
+
+
+def work_area():
+    """(primary monitor's work area (w, h), virtual desktop (x, y, w, h)), or None off Windows."""
+    try:
+        user32 = ctypes.windll.user32
+        rect = (ctypes.c_long * 4)()
+        if not user32.SystemParametersInfoW(0x30, 0, rect, 0):  # SPI_GETWORKAREA: no taskbar
+            return None
+        return ((rect[2] - rect[0], rect[3] - rect[1]),
+                tuple(user32.GetSystemMetrics(i) for i in (76, 77, 78, 79)))  # SM_*VIRTUALSCREEN
+    except (AttributeError, OSError):
+        return None
 
 
 def ini_path():
@@ -599,8 +632,7 @@ class Launcher:
         root.title(f'{NAME} — The Nathan Drake Collection for Windows · by {AUTHOR}')
         root.configure(bg=BG)
         self.dpi = root.winfo_fpixels('1i') / 96.0
-        root.geometry(f'{self.px(1180)}x{self.px(860)}')
-        root.minsize(self.px(1040), self.px(760))
+        self.place_window()
         self.set_icon()
         self.load_fonts()
         self.style()
@@ -614,6 +646,30 @@ class Launcher:
 
     def px(self, size):
         return int(size * self.dpi)
+
+    def place_window(self):
+        """Open where the launcher was last closed, at its size, within the screen (#866)."""
+        screens = work_area() or ((self.root.winfo_screenwidth(), self.root.winfo_screenheight() - self.px(48)),
+                                  None)
+        geometry, minimum = window_placement(self.app.get('launcher_geometry'), (self.px(1180), self.px(860)),
+                                             (self.px(1040), self.px(760)), *screens)
+        self.root.minsize(*minimum)
+        self.root.geometry(geometry)
+        if self.app.get('launcher_maximized'):
+            try:
+                self.root.state('zoomed')
+            except self.tk.TclError:  # no 'zoomed' state outside Windows
+                pass
+
+    def remember_window(self):
+        """Keep the window's size and place for the next start (the restored size when maximised)."""
+        try:
+            maximized = self.root.state() == 'zoomed'
+            self.app['launcher_maximized'] = maximized
+            if self.root.state() == 'normal':
+                self.app['launcher_geometry'] = self.root.geometry()
+        except Exception:  # a nicety: never in the way of closing
+            pass
 
     def set_icon(self):
         try:
@@ -2488,6 +2544,7 @@ class Launcher:
                                          'saved in this launcher.'))
 
     def close(self):
+        self.remember_window()
         try:
             self.collect()
         except Exception:  # never keep the window open over a settings problem
