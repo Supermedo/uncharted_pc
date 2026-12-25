@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <time.h>
+#include <unistd.h>
 typedef struct { int type; } GuestAttr;
 /* The game's libc writes into the mutex object itself after scePthreadMutexInit
  * (`or dword [handle+0x20], 0x100`, the PS4 private-mutex flag), so the handle
@@ -166,7 +167,17 @@ static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
-    return orbis_error(pthread_cond_wait(&(*cond)->native, &(*mutex)->native));
+    /* Wait in 100 ms slices and report a slice timeout as signaled: guest loops
+       that check a queue predicate after cond_wait then re-check periodically,
+       so a signal sent before the waiter started waiting is not lost (the FIOS
+       threads wait on cond_wait and would otherwise park forever). */
+    for (;;) {
+        struct timespec end;
+        if (deadline_after(&end, 100000)) return orbis_error(EINVAL);
+        int r = pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, &end);
+        if (r != ETIMEDOUT) return orbis_error(r);
+        return 0;
+    }
 }
 static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struct timespec *end) {
     int32_t e = ensure_cond(cond);
@@ -174,10 +185,38 @@ static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struc
     if (!mutex || (uintptr_t)*mutex < 3 || !end) return orbis_error(EINVAL);
     return timed_error(pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, end));
 }
+static void install_job_broadcast(void);
+static ABI int32_t cond_broadcast(GuestCond **cond);
 static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t usec) {
+    static int started;
+    if (!started) { started = 1; install_job_broadcast(); }
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
-    return cond_wait_until(cond, mutex, &end);
+    int32_t e = cond_wait_until(cond, mutex, &end);
+    /* NdJobWorker cond_wait (0x9624ba) treats timeout and signal differently and has no
+       queue predicate: a signal sent before the worker started waiting is lost, so the
+       queue (guest global 0x12ec248, mapped directly) stays non-empty forever. Report a
+       timeout as signaled while a job is queued so the worker dequeues it. */
+    if (e == (int32_t)UINT32_C(0x8002003c) && *(volatile uint64_t *)0x12ec248 != 0) return 0;
+    return e;
+}
+/* The job manager cond (guest 0x1200100080) is signaled once, before the workers
+   start waiting; the workers have no queue predicate, so the job sits unclaimed.
+   Broadcast it periodically so they re-scan. BB_JOB_BROADCAST=0: off. */
+static void *job_broadcast_loop(void *arg) {
+    (void)arg;
+    const char *b = getenv("BB_JOB_BROADCAST");
+    if (b && b[0] == '0') return NULL;
+    for (;;) {
+        usleep(1000);
+        if (runtime_memory_is_mapped(0x1200100080, 8))
+            cond_broadcast((GuestCond **)(uintptr_t)0x1200100080);
+    }
+    return NULL;
+}
+static void install_job_broadcast(void) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, job_broadcast_loop, NULL) == 0) pthread_detach(t);
 }
 static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
