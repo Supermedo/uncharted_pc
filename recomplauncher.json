@@ -16,9 +16,9 @@
     "args": ["--play", "--game", "{input:game}"]
   },
   "games": [
-    { "id": "u1", "name": "Uncharted: Drake's Fortune", "args": ["--start", "u1"] },
-    { "id": "u2", "name": "Uncharted 2: Among Thieves", "args": ["--start", "u2"] },
-    { "id": "u3", "name": "Uncharted 3: Drake's Deception", "args": ["--start", "u3"] }
+    { "id": "u1", "name": "Uncharted: Drake's Fortune", "args": ["--start", "u1"], "opens": "game" },
+    { "id": "u2", "name": "Uncharted 2: Among Thieves", "args": ["--start", "u2"], "opens": "game" },
+    { "id": "u3", "name": "Uncharted 3: Drake's Deception", "args": ["--start", "u3"], "opens": "game" }
   ],
   "config": [
     {
@@ -118,5 +118,15 @@
   "actions": [
     { "id": "saves", "label": "Saves", "help": "The folder with your saves.", "open": "saves" },
     { "id": "logs", "label": "Logs", "help": "last_run.log, the log of the last runs.", "open": "logs" }
-  ]
+  ],
+  "system": {
+    "windows": { "version": "10.0.18362", "graphics": { "vulkan": "1.3" } },
+    "minimum": {
+      "os": "Windows 10 (1903 or later) or Windows 11, 64-bit",
+      "cpu": "An Intel Core 3rd generation (Ivy Bridge) or newer, an AMD Ryzen, or an AMD FX",
+      "gpu": "A graphics card with Vulkan 1.3 and a current driver, with 6 GB of video memory or more",
+      "ram": "About 8 GB of free memory (RAM + page file)"
+    },
+    "notes": "Older Intel CPUs with AVX (Core 2nd and 3rd generation, Xeon E3 v1/v2): experimental, see Known problems.\n4 GB cards (GTX 1650, RX 570) run out of video memory and crash after a while; on those, keep Anti-aliasing and Frame generation off."
+  }
 }
